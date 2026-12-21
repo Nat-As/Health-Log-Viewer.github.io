@@ -27,7 +27,7 @@
         
         body {
             font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
-            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            background: #f4f4f5;
             min-height: 100vh;
             padding: 20px;
         }
@@ -37,12 +37,12 @@
             margin: 0 auto;
             background: white;
             border-radius: 12px;
-            box-shadow: 0 20px 60px rgba(0,0,0,0.3);
+            box-shadow: 0 10px 40px rgba(0,0,0,0.12);
             overflow: hidden;
         }
         
         .header {
-            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            background: linear-gradient(135deg, #111111 0%, #b91c1c 100%);
             color: white;
             padding: 30px;
             text-align: center;
@@ -58,23 +58,23 @@
         }
         
         .upload-section {
-            border: 3px dashed #667eea;
+            border: 3px dashed #b91c1c;
             border-radius: 8px;
             padding: 40px;
             text-align: center;
             margin-bottom: 30px;
-            background: #f8f9ff;
+            background: #fafafa;
             transition: all 0.3s;
         }
         
         .upload-section:hover {
-            border-color: #764ba2;
-            background: #f0f2ff;
+            border-color: #7f1d1d;
+            background: #fef2f2;
         }
         
         .upload-section.dragover {
-            border-color: #764ba2;
-            background: #e8ebff;
+            border-color: #7f1d1d;
+            background: #fee2e2;
             transform: scale(1.02);
         }
         
@@ -93,7 +93,7 @@
         }
         
         .upload-btn {
-            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            background: linear-gradient(135deg, #111111 0%, #b91c1c 100%);
             color: white;
             padding: 12px 30px;
             border: none;
@@ -109,12 +109,12 @@
         
         .upload-btn:hover {
             transform: translateY(-2px);
-            box-shadow: 0 5px 15px rgba(102, 126, 234, 0.4);
+            box-shadow: 0 5px 15px rgba(185, 28, 28, 0.35);
         }
         
         .controls {
             display: none;
-            background: #f8f9ff;
+            background: #fafafa;
             padding: 25px;
             border-radius: 8px;
             margin-bottom: 30px;
@@ -156,13 +156,13 @@
         }
         
         select[multiple] option:checked {
-            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            background: linear-gradient(135deg, #111111 0%, #b91c1c 100%);
             color: white;
         }
         
         select:focus {
             outline: none;
-            border-color: #667eea;
+            border-color: #b91c1c;
         }
         
         .chart-type-group {
@@ -184,13 +184,13 @@
         }
         
         .chart-type-btn:hover {
-            border-color: #667eea;
+            border-color: #b91c1c;
         }
         
         .chart-type-btn.active {
-            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            background: linear-gradient(135deg, #111111 0%, #b91c1c 100%);
             color: white;
-            border-color: #667eea;
+            border-color: #b91c1c;
         }
         
         .chart-container {
@@ -250,8 +250,8 @@
         
         .zoom-overlay {
             position: absolute;
-            background: rgba(102, 126, 234, 0.2);
-            border: 2px solid #667eea;
+            background: rgba(185, 28, 28, 0.15);
+            border: 2px solid #b91c1c;
             pointer-events: none;
             display: none;
         }
@@ -267,7 +267,7 @@
         }
         
         .zoom-btn {
-            background: #667eea;
+            background: #b91c1c;
             color: white;
             padding: 8px 20px;
             border: none;
@@ -279,14 +279,14 @@
         }
         
         .zoom-btn:hover {
-            background: #764ba2;
+            background: #111111;
             transform: translateY(-1px);
         }
         
         .zoom-info {
             display: none;
-            background: #e3f2fd;
-            color: #1565c0;
+            background: #fef2f2;
+            color: #991b1b;
             padding: 10px;
             border-radius: 6px;
             margin-bottom: 15px;
@@ -379,7 +379,7 @@
         <div class="header">
             <h1>📊 Health Log Visualization Tool</h1>
             <!-- Bump on every code change; see the version note at the top of this file -->
-            <p id="appVersion">v1.4.0</p>
+            <p id="appVersion">v1.4.1</p>
         </div>
         
         <div class="content">

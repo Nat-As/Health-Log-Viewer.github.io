@@ -9,6 +9,10 @@ change using [semantic versioning](https://semver.org/) and add an entry here:
 
 Each release is tagged in git as `vX.Y.Z`.
 
+## v1.4.1 (2026-12-21)
+- Restyle accents from blue-purple to black-to-red; page background is now light gray
+  around the white content card
+
 ## v1.4.0 (2026-12-21)
 - Show the version in the page header in place of the subtitle
 - Add this changelog and git version tags
