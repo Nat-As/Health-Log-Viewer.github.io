@@ -7,8 +7,10 @@
     <title>CSV Health Log Plotter</title>
     <!-- 
         CSV Data Plotter - Health Log Visualization Tool
-        Version: 1.3
-        Last Updated: 2026-12-21
+        Version: shown in the header (#appVersion below) - the single source of truth.
+                 Bump it on EVERY code change (semver: MAJOR.MINOR.PATCH) and add an entry to
+                 CHANGELOG.md. PATCH = fixes/tweaks, MINOR = new features, MAJOR = breaking changes
+                 (e.g. dropping support for an older log format).
         Features: Multi-series plotting, field type detection with unit-aware dual Y-axes,
                   boolean/state scaling, idle-gap collapsing on the time axis,
                   power data integration, X-axis zoom, decimation for large logs,
@@ -376,7 +378,8 @@
     <div class="container">
         <div class="header">
             <h1>📊 Health Log Visualization Tool</h1>
-            <p>Upload Health Log and visualize data</p>
+            <!-- Bump on every code change; see the version note at the top of this file -->
+            <p id="appVersion">v1.4.0</p>
         </div>
         
         <div class="content">

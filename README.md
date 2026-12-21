@@ -3,6 +3,11 @@ Visualize system health log csv files
 
 Website available at: [https://nat-as.github.io/Health-Log-Viewer.github.io/](https://nat-as.github.io/Health-Log-Viewer.github.io/)
 
+# Versioning
+The current version is shown in the page header. **Bump it on every code change**: edit
+`<p id="appVersion">` in `index.html` using [semver](https://semver.org/) (PATCH = fixes, MINOR = features,
+MAJOR = breaking changes), add an entry to [CHANGELOG.md](CHANGELOG.md), and tag the release `vX.Y.Z`.
+
 # Features
 + Graph Health Log CSVs with auto scaling
 + Select multiple series to plot simultaneously
