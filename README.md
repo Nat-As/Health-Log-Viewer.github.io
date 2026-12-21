@@ -11,3 +11,7 @@ Website available at: [https://nat-as.github.io/Health-Log-Viewer.github.io/](ht
 + Y axes labeled by unit (e.g. `Temperature (°C)`), up to two axes; booleans/states plot as step lines with the lowest state 10% above the bottom and the highest 10% below the top
 + Idle gaps (system off / no data) are collapsed on the time axis so each startup gets its own space; dashed lines and labels mark each discontinuity and its duration. Threshold is automatic or selectable
 + Handles large logs: min/max decimation and no per-point markers on dense series
++ GPS support: when `Latitude`/`Longitude` (or `Lat`/`Lon`) columns are present, rows without a fix (`0, 0` or `Source = None`) are treated as missing, and an **Export GPS** panel at the bottom of the page saves the path as:
+  + **KML**: opens in Google Earth on satellite imagery, with a time slider to replay the path
+  + **GPX**: the universal GPS track format (time-stamped, split into segments at logging gaps)
+  + Optionally only the currently zoomed time range. Files are generated in the browser; nothing is uploaded

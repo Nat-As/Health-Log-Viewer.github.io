@@ -1,0 +1,7 @@
+# Local-only agent rules (see CLAUDE.md)
+CLAUDE.md
+
+# Health logs and derived GPS tracks are proprietary; never commit them
+*.csv
+*.gpx
+*.kml

@@ -7,11 +7,12 @@
     <title>CSV Health Log Plotter</title>
     <!-- 
         CSV Data Plotter - Health Log Visualization Tool
-        Version: 1.2
-        Last Updated: 2026-11-12
+        Version: 1.3
+        Last Updated: 2026-12-21
         Features: Multi-series plotting, field type detection with unit-aware dual Y-axes,
                   boolean/state scaling, idle-gap collapsing on the time axis,
-                  power data integration, X-axis zoom, decimation for large logs
+                  power data integration, X-axis zoom, decimation for large logs,
+                  GPS track export (KML / GPX) when Latitude/Longitude columns are present
     -->
     <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.3.2/papaparse.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/3.9.1/chart.min.js"></script>
@@ -315,6 +316,60 @@
         .notice.visible {
             display: block;
         }
+
+        .gps-export {
+            display: none;
+            margin-top: 30px;
+            background: #ecfdf5;
+            padding: 20px 25px;
+            border-radius: 8px;
+            border-left: 4px solid #10b981;
+        }
+
+        .gps-export.visible {
+            display: block;
+        }
+
+        .gps-export h3 {
+            color: #065f46;
+            margin-bottom: 8px;
+        }
+
+        .gps-export p {
+            color: #065f46;
+            font-size: 14px;
+        }
+
+        .gps-actions {
+            display: flex;
+            gap: 12px;
+            align-items: center;
+            flex-wrap: wrap;
+            margin-top: 14px;
+        }
+
+        .gps-actions select {
+            width: auto;
+            flex: 0 1 420px;
+        }
+
+        .gps-actions label {
+            font-size: 14px;
+            color: #065f46;
+            cursor: pointer;
+        }
+
+        .upload-btn.gps {
+            background: linear-gradient(135deg, #10b981 0%, #059669 100%);
+        }
+
+        .upload-btn:disabled,
+        .upload-btn:disabled:hover {
+            opacity: 0.5;
+            cursor: not-allowed;
+            transform: none;
+            box-shadow: none;
+        }
     </style>
 </head>
 <body>
@@ -393,6 +448,22 @@
             <div class="zoom-controls" id="zoomControls">
                 <button class="zoom-btn" id="resetZoomBtn">Reset Zoom</button>
             </div>
+
+            <div class="gps-export" id="gpsExport">
+                <h3>🛰️ GPS Track</h3>
+                <p id="gpsSummary"></p>
+                <div class="gps-actions">
+                    <select id="gpsFormat">
+                        <option value="kml" selected>KML: Google Earth (satellite view, time slider)</option>
+                        <option value="gpx">GPX: universal GPS track (most mapping / GPS tools)</option>
+                    </select>
+                    <label id="gpsZoomLabel" style="display: none;">
+                        <input type="checkbox" id="gpsZoomOnly"> Only the zoomed time range
+                    </label>
+                    <button class="upload-btn gps" id="gpsExportBtn">Export GPS</button>
+                </div>
+                <p class="hint" id="gpsHint"></p>
+            </div>
         </div>
     </div>
 
@@ -414,6 +485,8 @@
         let activeTimeline = null;        // Collapsed time axis mapping used by the current chart
         let timelineCache = { key: null, value: null };
         let seriesMeta = [];              // Per-dataset info used by tooltips / interaction
+        let csvFileName = '';
+        let gpsInfo = null;               // Detected GPS columns + per-row fix validity (null if no Lat/Lon)
 
         const DAY = 86400000;
         const MAX_STATES = 16;            // Max distinct text values to treat a column as a state/enum
@@ -482,6 +555,13 @@
         const zoomControls = document.getElementById('zoomControls');
         const resetZoomBtn = document.getElementById('resetZoomBtn');
         const zoomInfo = document.getElementById('zoomInfo');
+        const gpsExport = document.getElementById('gpsExport');
+        const gpsSummary = document.getElementById('gpsSummary');
+        const gpsFormat = document.getElementById('gpsFormat');
+        const gpsZoomLabel = document.getElementById('gpsZoomLabel');
+        const gpsZoomOnly = document.getElementById('gpsZoomOnly');
+        const gpsExportBtn = document.getElementById('gpsExportBtn');
+        const gpsHint = document.getElementById('gpsHint');
 
         // ================================================================
         // Event wiring
@@ -529,6 +609,8 @@
             zoomControls.classList.remove('visible');
             updateChart();
         });
+
+        gpsExportBtn.addEventListener('click', exportGps);
 
         // Chart zoom selection with Shift+Drag
         const canvas = document.getElementById('chart');
@@ -619,14 +701,17 @@
 
                     csvData = results.data;
                     csvHeaders = headers;
+                    csvFileName = file.name;
                     fieldInfo = detectFieldTypes(csvData, headers);
                     valueCache = new Map();
                     timelineCache = { key: null, value: null };
+                    gpsInfo = detectGps(csvData, headers);
                     xAxisRange = null;
                     zoomControls.classList.remove('visible');
 
                     populateAxisSelects(headers);
                     showFileInfo(file.name, csvData.length, headers.length, 'primary', typeSummary(headers));
+                    refreshGpsPanel();
                     controls.classList.add('visible');
                     uploadSection2.style.display = 'block';
                     zoomInfo.classList.add('visible');
@@ -834,6 +919,12 @@
                     }
                     case 'integer':
                     case 'number':   out[i] = Number(s); break;
+                }
+            }
+            // Rows without a GPS fix log placeholder coordinates (e.g. 0, 0); treat them as missing
+            if (gpsInfo && gpsInfo.masked.has(col)) {
+                for (let i = 0; i < n; i++) {
+                    if (!gpsInfo.valid[i]) out[i] = NaN;
                 }
             }
             valueCache.set(col, out);
@@ -1348,6 +1439,11 @@
         // Chart
         // ================================================================
         function updateChart() {
+            renderChart();
+            refreshGpsPanel();
+        }
+
+        function renderChart() {
             if (!csvData) return;
 
             const xColumn = xAxisSelect.value;
@@ -1624,6 +1720,299 @@
             chartInstance = new Chart(document.getElementById('chart').getContext('2d'), config);
             chartContainer.classList.add('visible');
             showNotice(notices);
+        }
+
+        // ================================================================
+        // GPS track export
+        //
+        // If the log has latitude/longitude columns, the valid fixes are exported as a time-stamped
+        // track: KML (opens in Google Earth on satellite imagery, with a time slider) or GPX (the
+        // universal GPS track format). Files are generated in the browser; nothing is uploaded.
+        // ================================================================
+        const GPS_PATTERNS = {
+            lat:  /^(gps_?)?lat(itude)?(_deg(rees)?)?$/i,
+            lon:  /^(gps_?)?(lon|lng|long|longitude)(_deg(rees)?)?$/i,
+            alt:  /^(gps_?)?alt(itude)?(_m)?$/i,
+            sats: /(^|_)(num_?)?sat(ellite)?s$/i,
+            src:  /^(gps_?|fix_?|location_?)?source$/i
+        };
+        const NO_FIX_SOURCE = /^(none|no ?fix|invalid|unknown)$/i;
+
+        function detectGps(rows, headers) {
+            const NUMERIC = ['integer', 'number'];
+            const find = (re, numeric) => headers.find(h =>
+                re.test(h.trim()) && (!numeric || NUMERIC.includes(fieldInfo[h].kind))) || null;
+            const lat = find(GPS_PATTERNS.lat, true);
+            const lon = find(GPS_PATTERNS.lon, true);
+            if (!lat || !lon) return null;
+
+            const g = {
+                lat, lon,
+                alt: find(GPS_PATTERNS.alt, true),
+                sats: find(GPS_PATTERNS.sats, true),
+                src: find(GPS_PATTERNS.src, false),
+                time: headers.find(h => fieldInfo[h].kind === 'datetime') || null,
+                valid: new Uint8Array(rows.length),
+                count: 0,
+                altUseful: false
+            };
+            g.masked = new Set([g.lat, g.lon, g.alt].filter(Boolean));
+
+            for (let i = 0; i < rows.length; i++) {
+                const r = rows[i];
+                if (isMissing(r[lat]) || isMissing(r[lon])) continue;
+                const la = Number(String(r[lat]).trim());
+                const lo = Number(String(r[lon]).trim());
+                if (!isFinite(la) || !isFinite(lo) || Math.abs(la) > 90 || Math.abs(lo) > 180) continue;
+                if (la === 0 && lo === 0) continue;   // "no fix" placeholder
+                if (g.src && NO_FIX_SOURCE.test(String(r[g.src] ?? '').trim())) continue;
+                g.valid[i] = 1;
+                g.count++;
+                if (g.alt && !g.altUseful) {
+                    const a = Number(String(r[g.alt] ?? '').trim());
+                    if (!isMissing(r[g.alt]) && isFinite(a) && a !== 0) g.altUseful = true;
+                }
+            }
+            return g;
+        }
+
+        // Valid fixes in file order, split into segments wherever the time between consecutive
+        // fixes exceeds the idle-gap threshold (or goes backwards), so no line is drawn across
+        // stretches with no fix or the system off.
+        function collectGpsTrack(zoomedOnly) {
+            const g = gpsInfo;
+            const lat = getValues(g.lat), lon = getValues(g.lon);
+            const alt = g.alt && g.altUseful ? getValues(g.alt) : null;
+            const sats = g.sats ? getValues(g.sats) : null;
+            const times = g.time ? getValues(g.time) : null;
+            const virt = zoomedOnly && activeTimeline && xAxisRange ? activeTimeline.virtual : null;
+            const gapLimit = times ? Math.max(10 * medianPositiveDiff(times), 30000) : Infinity;
+
+            const segments = [];
+            let seg = null, prevT = NaN;
+            for (let i = 0; i < csvData.length; i++) {
+                if (!g.valid[i]) continue;
+                if (virt && !(virt[i] >= xAxisRange.min && virt[i] <= xAxisRange.max)) continue;
+                const t = times ? times[i] : NaN;
+                if (!seg || (isFinite(t) && isFinite(prevT) && (t - prevT > gapLimit || t < prevT))) {
+                    seg = [];
+                    segments.push(seg);
+                }
+                seg.push({
+                    lat: lat[i],
+                    lon: lon[i],
+                    t,
+                    ele: alt && isFinite(alt[i]) ? alt[i] : null,
+                    sat: sats && sats[i] > 0 ? sats[i] : null,
+                    src: g.src ? String(csvData[i][g.src] ?? '').trim() : ''
+                });
+                if (isFinite(t)) prevT = t;
+            }
+            return segments;
+        }
+
+        function xmlEscape(s) {
+            return String(s).replace(/[<>&'"]/g, c =>
+                ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', "'": '&apos;', '"': '&quot;' }[c]));
+        }
+
+        function isoTime(t) {
+            return isFinite(t) ? new Date(t).toISOString().replace('.000Z', 'Z') : null;
+        }
+
+        function utcOffsetLabel(t) {
+            const off = -new Date(isFinite(t) ? t : Date.now()).getTimezoneOffset();
+            const sign = off < 0 ? '−' : '+';
+            const a = Math.abs(off);
+            return `UTC${sign}${String(Math.floor(a / 60)).padStart(2, '0')}:${String(a % 60).padStart(2, '0')}`;
+        }
+
+        function trackBounds(points) {
+            const b = { minLat: Infinity, maxLat: -Infinity, minLon: Infinity, maxLon: -Infinity };
+            points.forEach(p => {
+                if (p.lat < b.minLat) b.minLat = p.lat;
+                if (p.lat > b.maxLat) b.maxLat = p.lat;
+                if (p.lon < b.minLon) b.minLon = p.lon;
+                if (p.lon > b.maxLon) b.maxLon = p.lon;
+            });
+            return b;
+        }
+
+        function buildGpx(segments, name) {
+            const pts = segments.flat();
+            const b = trackBounds(pts);
+            const firstTime = isoTime(pts[0].t);
+            const out = [
+                '<?xml version="1.0" encoding="UTF-8"?>',
+                '<gpx version="1.1" creator="Health Log Viewer" xmlns="http://www.topografix.com/GPX/1/1"' +
+                    ' xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"' +
+                    ' xsi:schemaLocation="http://www.topografix.com/GPX/1/1 http://www.topografix.com/GPX/1/1/gpx.xsd">',
+                '  <metadata>',
+                `    <name>${xmlEscape(name)}</name>`,
+                firstTime ? `    <time>${firstTime}</time>` : null,
+                `    <bounds minlat="${b.minLat}" minlon="${b.minLon}" maxlat="${b.maxLat}" maxlon="${b.maxLon}"/>`,
+                '  </metadata>',
+                '  <trk>',
+                `    <name>${xmlEscape(name)}</name>`
+            ];
+            segments.forEach(seg => {
+                out.push('    <trkseg>');
+                seg.forEach(p => {
+                    // Child order is fixed by the GPX 1.1 schema: ele, time, ..., src, ..., sat
+                    let s = `      <trkpt lat="${p.lat}" lon="${p.lon}">`;
+                    if (p.ele != null) s += `<ele>${p.ele}</ele>`;
+                    const time = isoTime(p.t);
+                    if (time) s += `<time>${time}</time>`;
+                    if (p.src) s += `<src>${xmlEscape(p.src)}</src>`;
+                    if (p.sat != null) s += `<sat>${Math.round(p.sat)}</sat>`;
+                    out.push(s + '</trkpt>');
+                });
+                out.push('    </trkseg>');
+            });
+            out.push('  </trk>', '</gpx>', '');
+            return out.filter(l => l != null).join('\n');
+        }
+
+        function buildKml(segments, name) {
+            const pts = segments.flat();
+            const b = trackBounds(pts);
+            const hasTime = pts.some(p => isFinite(p.t));
+            const coord = (p, sep) => [p.lon, p.lat, p.ele != null ? p.ele : 0].join(sep);
+            const fmt = (t) => isFinite(t) ? new Date(t).toLocaleString() : '';
+
+            // Camera framing the whole track
+            const midLat = (b.minLat + b.maxLat) / 2;
+            const spanM = Math.max((b.maxLat - b.minLat) * 111320,
+                                   (b.maxLon - b.minLon) * 111320 * Math.cos(midLat * Math.PI / 180));
+            const range = Math.round(Math.max(spanM * 1.6, 600));
+
+            const out = [
+                '<?xml version="1.0" encoding="UTF-8"?>',
+                '<kml xmlns="http://www.opengis.net/kml/2.2" xmlns:gx="http://www.google.com/kml/ext/2.2">',
+                '<Document>',
+                `  <name>${xmlEscape(name)} GPS track</name>`,
+                `  <description>${xmlEscape(`${pts.length} GPS fixes in ${segments.length} segment(s)` +
+                    (hasTime ? `, ${fmt(pts[0].t)} to ${fmt(pts[pts.length - 1].t)}` : ''))}</description>`,
+                '  <open>1</open>',
+                `  <LookAt><longitude>${(b.minLon + b.maxLon) / 2}</longitude><latitude>${midLat}</latitude>` +
+                    `<altitude>0</altitude><heading>0</heading><tilt>0</tilt><range>${range}</range>` +
+                    '<altitudeMode>relativeToGround</altitudeMode></LookAt>',
+                '  <Style id="track">',
+                '    <LineStyle><color>ff00ffff</color><width>4</width></LineStyle>',
+                '    <IconStyle><scale>0.8</scale><Icon><href>http://earth.google.com/images/kml-icons/track-directional/track-0.png</href></Icon></IconStyle>',
+                '  </Style>',
+                '  <Style id="start"><IconStyle><Icon><href>http://maps.google.com/mapfiles/kml/paddle/grn-circle.png</href></Icon></IconStyle></Style>',
+                '  <Style id="end"><IconStyle><Icon><href>http://maps.google.com/mapfiles/kml/paddle/red-circle.png</href></Icon></IconStyle></Style>',
+                '  <Folder>',
+                '    <name>Track</name>',
+                '    <open>1</open>'
+            ];
+            segments.forEach((seg, k) => {
+                const first = seg[0], last = seg[seg.length - 1];
+                const label = `Segment ${k + 1}` + (isFinite(first.t) ? `: ${fmt(first.t)} to ${fmt(last.t)}` : '');
+                out.push('    <Placemark>',
+                         `      <name>${xmlEscape(label)}</name>`,
+                         `      <description>${seg.length} fixes</description>`,
+                         '      <styleUrl>#track</styleUrl>');
+                if (hasTime && seg.every(p => isFinite(p.t))) {
+                    // gx:Track carries a time per point: Google Earth animates it with the time slider
+                    out.push('      <gx:Track>', '        <altitudeMode>clampToGround</altitudeMode>');
+                    seg.forEach(p => out.push(`        <when>${isoTime(p.t)}</when>`));
+                    seg.forEach(p => out.push(`        <gx:coord>${coord(p, ' ')}</gx:coord>`));
+                    out.push('      </gx:Track>');
+                } else {
+                    out.push('      <LineString>', '        <tessellate>1</tessellate>',
+                             '        <altitudeMode>clampToGround</altitudeMode>',
+                             `        <coordinates>${seg.map(p => coord(p, ',')).join(' ')}</coordinates>`,
+                             '      </LineString>');
+                }
+                out.push('    </Placemark>');
+            });
+            out.push('  </Folder>');
+            const endpoint = (p, id, title) => {
+                out.push('  <Placemark>',
+                         `    <name>${title}</name>`,
+                         isFinite(p.t) ? `    <description>${xmlEscape(fmt(p.t))}</description>` : null,
+                         `    <styleUrl>#${id}</styleUrl>`,
+                         `    <Point><coordinates>${coord(p, ',')}</coordinates></Point>`,
+                         '  </Placemark>');
+            };
+            endpoint(pts[0], 'start', 'Start');
+            endpoint(pts[pts.length - 1], 'end', 'End');
+            out.push('</Document>', '</kml>', '');
+            return out.filter(l => l != null).join('\n');
+        }
+
+        function downloadText(text, filename, mime) {
+            const url = URL.createObjectURL(new Blob([text], { type: mime }));
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = filename;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+        }
+
+        function exportGps() {
+            if (!gpsInfo || !gpsInfo.count) return;
+            const zoomed = gpsZoomOnly.checked && gpsZoomLabel.style.display !== 'none';
+            const segments = collectGpsTrack(zoomed);
+            if (segments.length === 0) {
+                showError('No GPS fixes fall inside the zoomed time range');
+                return;
+            }
+            const base = (csvFileName || 'health_log').replace(/\.[^.]*$/, '');
+            const fmt = gpsFormat.value;
+            const name = `${base}_gps${zoomed ? '_zoomed' : ''}.${fmt}`;
+            if (fmt === 'gpx') {
+                downloadText(buildGpx(segments, base), name, 'application/gpx+xml');
+            } else {
+                downloadText(buildKml(segments, base), name, 'application/vnd.google-earth.kml+xml');
+            }
+        }
+
+        function refreshGpsPanel() {
+            if (!gpsInfo) {
+                gpsExport.classList.remove('visible');
+                return;
+            }
+            const g = gpsInfo;
+            const total = csvData.length;
+            if (g.segmentCount === undefined) {
+                const segs = g.count ? collectGpsTrack(false) : [];
+                g.segmentCount = segs.length;
+                const pts = segs.flat();
+                g.firstT = pts.length ? pts[0].t : NaN;
+                g.lastT = pts.length ? pts[pts.length - 1].t : NaN;
+            }
+
+            const cols = [g.lat, g.lon, g.alt, g.sats, g.src].filter(Boolean).join(', ');
+            if (g.count === 0) {
+                gpsSummary.textContent = `GPS columns found (${cols}), but no row has a valid fix ` +
+                    '(coordinates are empty or 0, 0), so there is nothing to export.';
+            } else {
+                let text = `${g.count} of ${total} rows have a GPS fix (${cols})`;
+                text += `, in ${g.segmentCount} track segment${g.segmentCount === 1 ? '' : 's'}`;
+                if (isFinite(g.firstT)) {
+                    text += `, ${new Date(g.firstT).toLocaleString()} to ${new Date(g.lastT).toLocaleString()}`;
+                }
+                text += '.';
+                if (total > g.count) text += ` ${total - g.count} rows without a fix are skipped.`;
+                gpsSummary.textContent = text;
+            }
+            gpsExportBtn.disabled = g.count === 0;
+
+            const canZoom = !!(xAxisRange && activeTimeline);
+            gpsZoomLabel.style.display = canZoom ? '' : 'none';
+            if (!canZoom) gpsZoomOnly.checked = false;
+
+            gpsHint.textContent = 'The file is generated in your browser; nothing is uploaded. ' +
+                'Open a .kml in Google Earth Pro to see the path on satellite imagery (use the time slider to ' +
+                'replay it); a .gpx works in most GPS and mapping tools.' +
+                (g.time ? ` Log times have no time zone, so they are taken as this computer's time ` +
+                          `(${utcOffsetLabel(g.firstT)}) and written as UTC.` : '');
+            gpsExport.classList.add('visible');
         }
 
         function showFileInfo(filename, rows, cols, type, detail) {
