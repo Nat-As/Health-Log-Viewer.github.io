@@ -9,6 +9,8 @@
         Health Log Viewer
         Version: shown in the footer (#appVersion below), the single source of truth. Bump it on EVERY
                  code change (semver: MAJOR.MINOR.PATCH) and add an entry to CHANGELOG.md.
+                 Also set the same ?v= on the css/js links below, so browsers never mix cached old files
+                 with a new page.
         Layout:  index.html (markup), css/app.css, js/data.js (parsing, types, sessions, GPS),
                  js/checks.js (optional checks), js/charts.js (figures, export), js/gps.js (map),
                  js/views.js (pages, router), js/app.js (loading, menus). Plain scripts, no build step,
@@ -19,7 +21,7 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/3.9.1/chart.min.js"></script>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
     <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
-    <link rel="stylesheet" href="css/app.css">
+    <link rel="stylesheet" href="css/app.css?v=2.1.1">
 </head>
 <body>
     <header class="topbar">
@@ -66,7 +68,7 @@
     </main>
 
     <footer>
-        <p id="appVersion">v2.1.0</p>
+        <p id="appVersion">v2.1.1</p>
         <a href="https://github.com/Nat-As/Health-Log-Viewer.github.io" target="_blank" rel="noopener">Source code on Github</a>
         <span class="privacy">Logs stay in your browser · only map tiles are fetched, from OpenStreetMap</span>
     </footer>
@@ -77,11 +79,11 @@
     <input type="file" id="baselineInput" accept=".csv,.txt" multiple hidden>
     <input type="file" id="bkInput" accept=".csv,.txt" hidden>
 
-    <script src="js/data.js"></script>
-    <script src="js/checks.js"></script>
-    <script src="js/charts.js"></script>
-    <script src="js/gps.js"></script>
-    <script src="js/views.js"></script>
-    <script src="js/app.js"></script>
+    <script src="js/data.js?v=2.1.1"></script>
+    <script src="js/checks.js?v=2.1.1"></script>
+    <script src="js/charts.js?v=2.1.1"></script>
+    <script src="js/gps.js?v=2.1.1"></script>
+    <script src="js/views.js?v=2.1.1"></script>
+    <script src="js/app.js?v=2.1.1"></script>
 </body>
 </html>

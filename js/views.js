@@ -161,7 +161,9 @@ function renderScopeBar(el) {
     const curDay = scope ? days.find(k => { const d = daySpan(k); return Math.abs(d.min - scope.min) < 1000 && Math.abs(d.max - scope.max) < 1000; }) : null;
     const sessStatus = checks && checks.level ? checks.sessStatus : null;
     const MAX_STRIP = 400;
-    const onDays = sessionsOnScopeDays();
+    // With nothing filtered and several days, no sessions are drawn: pick a day first
+    const pickDay = !scope && days.length > 1;
+    const onDays = pickDay ? [] : sessionsOnScopeDays();
     const shown = onDays.slice(0, MAX_STRIP);
     const hiddenN = segs.length - onDays.length;
     el.innerHTML = `
@@ -177,15 +179,16 @@ function renderScopeBar(el) {
                 ${scopeHistory.length ? '<button class="chip" data-scope="back" title="Previous range (or double-click a chart)">↶ Back</button>' : ''}
             </div>
         </div>
-        ${hiddenN ? `<p class="strip-note noprint">${sessionsNote(onDays, hiddenN)}${onDays.length > MAX_STRIP ? ` · first ${MAX_STRIP} shown` : ''}</p>` : ''}
-        <div class="strip noprint">${shown.map(s => {
+        ${pickDay ? `<p class="strip-note noprint">${segs.length.toLocaleString()} sessions over ${days.length} days · pick a day to see its sessions</p>`
+          : hiddenN ? `<p class="strip-note noprint">${sessionsNote(onDays, hiddenN)}${onDays.length > MAX_STRIP ? ` · first ${MAX_STRIP} shown` : ''}</p>` : ''}
+        ${shown.length ? `<div class="strip noprint">${shown.map(s => {
             const k = s.idx;
             const inS = s.vEnd >= r.vMin && s.vStart <= r.vMax;
             const sel = scope && s.vStart >= scope.min - 1 && s.vEnd <= scope.max + 1;
             const st = sessStatus ? sessStatus[k] : '';
             return `<button class="sess ${st} ${inS ? '' : 'out'} ${sel ? 'sel' : ''}" style="flex-grow:${Math.max(1, (s.end - s.start) / 60000)}" data-k="${k}"
                 title="Session ${k + 1}: ${fmtDay(s.start)} ${hm(s.start)}, ${formatDuration(s.end - s.start)}${st ? ' (' + ST_LABEL[st][1] + ')' : ''}\nClick to show it; Shift+click to add it">${k + 1} · ${hm(s.start)}</button>`;
-        }).join('')}</div>
+        }).join('')}</div>` : ''}
         <div class="datepop hidden noprint">From <input type="datetime-local" step="1" class="dfrom"> to <input type="datetime-local" step="1" class="dto">
             <button class="btn sm dapply">Apply</button></div>`;
     el.querySelector('[data-scope=all]').onclick = () => setScope(null);

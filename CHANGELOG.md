@@ -9,6 +9,13 @@ change using [semantic versioning](https://semver.org/) and add an entry here:
 
 Each release is tagged in git as `vX.Y.Z`.
 
+## v2.1.1 (2026-12-22)
+- With All selected on a log that spans several days, the session strip is no longer drawn (it was
+  hundreds of tiny blocks); a line says how many sessions and days there are and to pick a day.
+  After picking a day or range, only its sessions are drawn.
+- The page's CSS and scripts now load with `?v=<version>`, so a browser can't run cached scripts
+  from an older release with a newer page (GitHub Pages caches files for 10 minutes).
+
 ## v2.1.0 (2026-12-22)
 Session lists follow the date filter, for long logs with many days and hundreds of sessions.
 - Picking a day, a date range or a session hides the sessions on other days, in both the session

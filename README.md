@@ -25,4 +25,6 @@ Map tiles only load on the hosted site: OpenStreetMap blocks tile requests from 
 # Versioning
 The current version is shown in the page footer. **Bump it on every code change**: edit
 `<p id="appVersion">` in `index.html` using [semver](https://semver.org/) (PATCH = fixes, MINOR = features,
-MAJOR = breaking changes), add an entry to [CHANGELOG.md](CHANGELOG.md), and tag the release `vX.Y.Z`.
+MAJOR = breaking changes), set the same `?v=X.Y.Z` on the `css/` and `js/` links in `index.html` (so browsers
+never run cached old scripts with a new page), add an entry to [CHANGELOG.md](CHANGELOG.md), and tag the
+release `vX.Y.Z`.
