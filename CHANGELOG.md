@@ -1,6 +1,6 @@
 # Changelog
 
-The version is shown in the page header (`#appVersion` in `index.html`). Bump it on every code
+The version is shown in the page footer (`#appVersion` in `index.html`). Bump it on every code
 change using [semantic versioning](https://semver.org/) and add an entry here:
 
 - **PATCH** (1.4.x): bug fixes and small tweaks
@@ -8,6 +8,36 @@ change using [semantic versioning](https://semver.org/) and add an entry here:
 - **MAJOR** (x.0.0): breaking changes, such as dropping support for an older log format
 
 Each release is tagged in git as `vX.Y.Z`.
+
+## v2.0.0 (2026-12-22)
+Redesigned around "drop a log, see what's in it". Breaking: the column-picker page, chart-type
+buttons (line / scatter / bar) and the idle-gap setting are gone; idle gaps are always collapsed.
+- **Overview** after a drop: summary, subsystem cards with trend lines, a live OpenStreetMap
+  preview in the GPS card, and a table of power-on sessions
+- **One date filter** for every view: click a session, a day, "Last session", pick dates, or drag
+  across any chart; Back / double-click returns to the previous range
+- **Checks are off by default.** Low / Moderate / Extreme look for outliers against the whole log
+  (Q1 − k·IQR … Q3 + k·IQR with k = 4.5 / 3 / 1.5), fault states the unit reported and (Moderate,
+  Extreme) overrides and unusual medians, ignoring the first 5 / 3 / 1 min after each power-on.
+  Older logs can be added as the long-term baseline
+- **Subsystem pages**: channels grouped by unit in stacked panels on one time axis, states as lanes,
+  a channel table (with whole-log typical ranges) and the constant settings
+- **Custom plot**: any channels together (each unit its own panel, states as lanes) to line up
+  patterns such as laser on vs temperature, or one channel against another (X–Y)
+- **GPS page**: map, time slider, 5 s Play, state lanes that follow the slider (GPS source, ICCD
+  gain, laser, ...), KML / GPX export of the selected range
+- **Report**: a one-page report (key facts, sessions, auto-chosen figures, map, channel summary,
+  constant settings) that prints / saves to PDF cleanly; "Copy summary text" for emails
+- **Every figure** has a title, units, time range, legend and caption, and "Copy image" puts a
+  titled white-background PNG (with the app version) on the clipboard for email or documents
+- Print-friendly black / white / red theme; series differ by marker (and dash on sparse data) so
+  printouts work in greyscale; red is reserved for flags
+- Large logs: the CSV is streamed into typed columns (a 200,000-row, 88 MB log loads in about 3 s
+  using under 200 MB), charts are drawn from per-pixel min/max
+- CSV download of the selected range (the original rows, unchanged); BK Precision overlay kept
+- Version and "Source code on Github" are always visible in the footer, on reports and on exported
+  images
+- Code split into `css/app.css` and `js/*.js` (plain scripts, still works when opened from disk)
 
 ## v1.6.0 (2026-12-22)
 - Temperatures that read exactly 0 while all real readings are far from 0 (a sensor not reporting,

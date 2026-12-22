@@ -1,0 +1,722 @@
+// =====================================================================
+// Health Log Viewer: views
+//
+//   #/overview   what's in the log: summary, optional checks, subsystem cards, GPS preview, sessions
+//   #/s/<id>     one subsystem: its channels as a figure, a channel table and its constant settings
+//   #/plot       custom plot: any channels together on one time axis (or one against another)
+//   #/gps        map with time slider, Play and state lanes
+//   #/report     a printable one-page report whose figures copy straight into email or documents
+// One date filter ("scope") drives every view.
+// =====================================================================
+
+let scope = null;                  // { min, max } on the virtual time axis, or null for everything
+let scopeHistory = [];
+let checks = null;                 // runChecks() result for the current scope
+let statsCache = new Map();
+const subPlotted = {};             // subsystem id -> Set of plotted channels
+const plot = { cols: [], mode: 'time', xCol: null, yCol: null, showHidden: false, search: '' };
+
+const $ = id => document.getElementById(id);
+
+function recompute() {
+    statsCache = new Map();
+    checks = runChecks(scopeRows(scope));
+}
+
+function setScope(s, push = true) {
+    if (s && (s.max - s.min < 1000 || (s.min <= D.tl.vMin + 1 && s.max >= D.tl.vMax - 1))) s = s.max - s.min < 1000 ? scope : null;
+    if (push) scopeHistory.push(scope);
+    scope = s;
+    recompute();
+    route();
+}
+
+function scopeBack() {
+    setScope(scopeHistory.length ? scopeHistory.pop() : null, false);
+}
+
+// Channels of the log plus any external series (bench power supply)
+function allChannels() {
+    return [...D.headers.filter(h => h !== D.timeCol), ...Object.keys(D.ext)];
+}
+
+// Statistics of a channel in the current time range (cached until the range changes)
+function statsOf(col) {
+    if (statsCache.has(col)) return statsCache.get(col);
+    let st;
+    const ext = D.ext[col];
+    if (ext) {
+        const r = scopeRows(scope), vals = [];
+        for (let i = 0; i < ext.x.length; i++) if (ext.x[i] >= r.vMin && ext.x[i] <= r.vMax) vals.push(ext.y[i]);
+        if (vals.length) {
+            const s = Float64Array.from(vals).sort();
+            st = { n: s.length, min: s[0], max: s[s.length - 1], mean: s.reduce((a, b) => a + b, 0) / s.length,
+                   med: quantile(s, 0.5), p05: quantile(s, 0.05), p95: quantile(s, 0.95) };
+        }
+    } else {
+        const r = scopeRows(scope);
+        st = columnStats(col, r.i0, r.i1);
+    }
+    statsCache.set(col, st || null);
+    return st || null;
+}
+
+function wholeLogStats(col) {
+    const key = '__all|' + col;
+    if (!statsCache.has(key)) statsCache.set(key, D.ext[col] ? null : columnStats(col, 0, D.n - 1));
+    return statsCache.get(key);
+}
+
+// A channel "reports" data if it isn't empty and isn't stuck at 0 for the whole log
+function reported(col) {
+    const info = infoOf(col);
+    if (!info || info.kind === 'empty') return false;
+    return !(info.constant && Number(info.constValue) === 0 && info.numeric);
+}
+
+function varying(col) {
+    const info = infoOf(col);
+    return info && info.plottable && !info.constant && !info.hidden && reported(col);
+}
+
+function scopeText() {
+    const segs = D.tl.segments;
+    const r = scopeRows(scope);
+    const inScope = segs.filter(s => s.vEnd >= r.vMin && s.vStart <= r.vMax);
+    const a = scope ? toReal(scope.min) : segs[0].start;
+    const b = scope ? toReal(scope.max) : segs[segs.length - 1].end;
+    const sameDay = isFinite(a) && isFinite(b) && fmtDay(a) === fmtDay(b);
+    const range = !isFinite(a) || !isFinite(b) ? '' : scope
+        ? `${fmtDay(a)} ${hm(a)} – ${sameDay ? '' : fmtDay(b) + ' '}${hm(b)}`
+        : `${fmtDay(a)}${sameDay ? '' : ' – ' + fmtDay(b)}`;
+    return `${scope ? '' : 'All data · '}${range} · ${inScope.length} session${inScope.length === 1 ? '' : 's'}`;
+}
+
+function loggedTime() {
+    const r = scopeRows(scope);
+    let ms = 0;
+    D.tl.segments.forEach(s => {
+        const a = Math.max(s.vStart, r.vMin), b = Math.min(s.vEnd, r.vMax);
+        if (b > a) ms += b - a;
+    });
+    return ms;
+}
+
+// ---------------------------------------------------------------------
+// Status chips
+// ---------------------------------------------------------------------
+const ST_LABEL = { info: ['i', 'Note'], ok: ['✓', 'OK'], warn: ['▲', 'Check'], flag: ['✕', 'Flag'], none: ['–', 'No data'] };
+const stBadge = s => `<span class="st ${s}"><i>${ST_LABEL[s][0]}</i>${ST_LABEL[s][1]}</span>`;
+
+function colFindings(col) {
+    return checks && checks.byCol[col] ? checks.byCol[col].findings : [];
+}
+
+function subStatus(sub) {
+    if (!sub.cols.some(reported)) return 'none';
+    if (!checks || !checks.level) return null;
+    return worstSev(sub.cols.flatMap(c => colFindings(c).map(f => f.sev)));
+}
+
+// ---------------------------------------------------------------------
+// Date filter bar
+// ---------------------------------------------------------------------
+function renderScopeBar(el) {
+    const segs = D.tl.segments, r = scopeRows(scope);
+    const days = [...new Set(segs.map(s => fmtDayShort(s.start)))];
+    const sessStatus = checks && checks.level ? checks.sessStatus : null;
+    const MAX_STRIP = 400;
+    const shown = segs.length > MAX_STRIP ? segs.filter(s => s.vEnd >= r.vMin && s.vStart <= r.vMax).slice(0, MAX_STRIP) : segs;
+    el.innerHTML = `
+        <div class="scope-head">
+            <span class="lbl">Showing</span><strong>${esc(scopeText())}</strong>
+            <span class="lbl">(${formatDuration(loggedTime())} of logging)</span>
+            <div class="right noprint">
+                <button class="chip ${scope ? '' : 'on'}" data-scope="all">All</button>
+                ${segs.length > 1 ? '<button class="chip" data-scope="last">Last session</button>' : ''}
+                ${days.length > 1 && days.length <= 10 ? days.map(d => `<button class="chip" data-day="${esc(d)}">${esc(d)}</button>`).join('') : ''}
+                ${days.length > 10 ? `<select class="chip" data-days><option value="">Day…</option>${days.map(d => `<option>${esc(d)}</option>`).join('')}</select>` : ''}
+                <button class="chip" data-scope="custom">Dates…</button>
+                ${scopeHistory.length ? '<button class="chip" data-scope="back" title="Previous range (or double-click a chart)">↶ Back</button>' : ''}
+            </div>
+        </div>
+        <div class="strip noprint">${shown.map(s => {
+            const k = s.idx;
+            const inS = s.vEnd >= r.vMin && s.vStart <= r.vMax;
+            const sel = scope && s.vStart >= scope.min - 1 && s.vEnd <= scope.max + 1;
+            const st = sessStatus ? sessStatus[k] : '';
+            return `<button class="sess ${st} ${inS ? '' : 'out'} ${sel ? 'sel' : ''}" style="flex-grow:${Math.max(1, (s.end - s.start) / 60000)}" data-k="${k}"
+                title="Session ${k + 1}: ${fmtDay(s.start)} ${hm(s.start)}, ${formatDuration(s.end - s.start)}${st ? ' (' + ST_LABEL[st][1] + ')' : ''}\nClick to show it; Shift+click to add it">${k + 1} · ${hm(s.start)}</button>`;
+        }).join('')}</div>
+        <div class="datepop hidden noprint">From <input type="datetime-local" step="1" class="dfrom"> to <input type="datetime-local" step="1" class="dto">
+            <button class="btn sm dapply">Apply</button></div>`;
+    const daySegs = d => segs.filter(s => fmtDayShort(s.start) === d);
+    el.querySelector('[data-scope=all]').onclick = () => setScope(null);
+    const last = el.querySelector('[data-scope=last]');
+    if (last) last.onclick = () => { const s = segs[segs.length - 1]; setScope({ min: s.vStart, max: s.vEnd }); };
+    const back = el.querySelector('[data-scope=back]');
+    if (back) back.onclick = scopeBack;
+    el.querySelectorAll('[data-day]').forEach(b => b.onclick = () => {
+        const ss = daySegs(b.dataset.day);
+        setScope({ min: ss[0].vStart, max: ss[ss.length - 1].vEnd });
+    });
+    const dsel = el.querySelector('[data-days]');
+    if (dsel) dsel.onchange = () => { const ss = daySegs(dsel.value); if (ss.length) setScope({ min: ss[0].vStart, max: ss[ss.length - 1].vEnd }); };
+    el.querySelectorAll('.sess').forEach(b => b.onclick = e => {
+        const s = segs[+b.dataset.k];
+        if (e.shiftKey && scope) setScope({ min: Math.min(scope.min, s.vStart), max: Math.max(scope.max, s.vEnd) });
+        else setScope({ min: s.vStart, max: s.vEnd });
+    });
+    const pop = el.querySelector('.datepop');
+    const toLocal = t => { const d = new Date(t); return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${hms(t)}`; };
+    el.querySelector('[data-scope=custom]').onclick = () => {
+        pop.classList.toggle('hidden');
+        pop.querySelector('.dfrom').value = toLocal(scope ? toReal(scope.min) : segs[0].start);
+        pop.querySelector('.dto').value = toLocal(scope ? toReal(scope.max) : segs[segs.length - 1].end);
+    };
+    pop.querySelector('.dapply').onclick = () => {
+        const a = new Date(pop.querySelector('.dfrom').value).getTime(), b = new Date(pop.querySelector('.dto').value).getTime();
+        if (isFinite(a) && isFinite(b) && b > a) setScope({ min: toVirtual(a, true), max: toVirtual(b, true) });
+        else toast('Pick a start time before the end time.');
+    };
+}
+
+// ---------------------------------------------------------------------
+// Overview
+// ---------------------------------------------------------------------
+function keyCol(sub) {
+    const vary = sub.cols.filter(c => varying(c) && infoOf(c).numeric && !(D.gps && D.gps.masked.has(c)));
+    return vary.find(c => sub.key.test(c) && infoOf(c).distinct > 6) ||
+           vary.find(c => colFindings(c).length) || vary.find(c => infoOf(c).unit && infoOf(c).distinct > 6) ||
+           vary.find(c => infoOf(c).distinct > 6) || vary[0] || null;
+}
+
+function renderOverview(page) {
+    const segs = D.tl.segments, r = scopeRows(scope);
+    const lv = checks.level;
+    const F = checks.findings;
+    const nFlag = F.filter(f => f.sev === 'flag').length, nWarn = F.filter(f => f.sev === 'warn').length;
+    const cols = allChannels();
+    const nVary = cols.filter(varying).length, nHidden = cols.filter(c => infoOf(c).hidden).length;
+    const st = !lv ? 'neutral' : nFlag ? 'flag' : nWarn ? 'warn' : 'ok';
+    const headline = !lv ? `${D.fileName}` :
+        nFlag ? `${nFlag} problem${nFlag > 1 ? 's' : ''} flagged${nWarn ? `, ${nWarn} to check` : ''}` :
+        nWarn ? `${nWarn} thing${nWarn > 1 ? 's' : ''} to check` : 'Nothing flagged';
+    const gpsFix = D.gps ? (() => { let n = 0; const v = D.gps.valid; for (let i = r.i0; i <= r.i1; i++) n += v[i]; return n; })() : 0;
+    page.innerHTML = `
+        <div class="print-head"><b>Health log overview</b><span>${esc(D.fileName)} · ${esc(scopeText())}</span></div>
+        <div class="scope" id="scopeBar"></div>
+        <div class="banner ${st}">
+            <div class="big">${lv ? ST_LABEL[st][0] : '≡'}</div>
+            <div class="banner-main">
+                <h2>${esc(headline)}</h2>
+                <p>${(r.i1 - r.i0 + 1).toLocaleString()} samples over ${formatDuration(loggedTime())} of logging ·
+                   ${nVary} changing channel${nVary === 1 ? '' : 's'} (${nHidden} constant, empty or duplicate hidden)
+                   ${D.gps ? ` · ${gpsFix.toLocaleString()} GPS fixes` : ''}</p>
+                ${D.notes.map(n => `<p class="note">${esc(n)}</p>`).join('')}
+            </div>
+            <div class="checks noprint">
+                <div class="seg" role="group" aria-label="Automatic checks">
+                    <span class="seg-lbl">Checks</span>
+                    ${Object.keys(CHECK_LEVELS).map(k => `<button class="${checkLevel === k ? 'on' : ''}" data-level="${k}">${k === 'off' ? 'Off' : CHECK_LEVELS[k].label}</button>`).join('')}
+                </div>
+                <p>${esc(levelDescription(lv))}</p>
+                <a href="#" id="addBase">${baselineFiles.length ? `Comparing with ${baselineFiles.length} older log${baselineFiles.length > 1 ? 's' : ''} · add more…` : 'Compare with older logs…'}</a>
+            </div>
+        </div>
+        <div id="findingsBox"></div>
+        <h3 class="sec">Subsystems <span class="aside">click a card for its charts</span></h3>
+        <div class="cards" id="cards"></div>
+        <h3 class="sec">Power-on sessions <span class="aside">click one to show only that session</span></h3>
+        <div id="sessions"></div>`;
+    renderScopeBar($('scopeBar'));
+    page.querySelectorAll('[data-level]').forEach(b => b.onclick = () => {
+        checkLevel = b.dataset.level;
+        recompute();
+        route();
+    });
+    $('addBase').onclick = e => { e.preventDefault(); $('baselineInput').click(); };
+
+    // Findings (only when checks are on)
+    const box = $('findingsBox');
+    if (lv) {
+        const LIMIT = 6;
+        const subOf = col => D.subs.find(s => s.cols.includes(col)) || { id: 'other', name: 'Other' };
+        const row = f => {
+            const t = f.rows.length ? D.times[f.rows[0]] : NaN, sub = subOf(f.col);
+            return `<button class="finding" data-sub="${sub.id}" data-row="${f.rows.length ? f.rows[0] : ''}">${stBadge(f.sev)}<span class="sub">${esc(sub.name)}</span>
+                <span>${esc(f.msg)}</span><span class="when">${isFinite(t) ? `first ${fmtDayShort(t)} ${hms(t)}` : ''}<span class="go"> · view →</span></span></button>`;
+        };
+        box.innerHTML = `<h3 class="sec">Things to look at <span class="aside">${F.length ? `${F.length} finding${F.length > 1 ? 's' : ''}` : ''}</span></h3>
+            <div class="findings">${F.length ? F.slice(0, LIMIT).map(row).join('') + (F.length > LIMIT ? `<button class="more-link" id="moreF">Show all ${F.length}</button>` : '')
+                : '<div class="finding none">Nothing flagged in this time range at this check level.</div>'}</div>`;
+        const wire = () => box.querySelectorAll('.finding[data-sub]').forEach(b => b.onclick = () => {
+            if (b.dataset.row !== '') focusAroundRow(+b.dataset.row, b.dataset.sub);
+            else go('#/s/' + b.dataset.sub);
+        });
+        wire();
+        if ($('moreF')) $('moreF').onclick = () => { box.querySelector('.findings').innerHTML = F.map(row).join(''); wire(); };
+    }
+
+    // Subsystem cards; the GPS card shows a live map
+    const cards = $('cards');
+    const ordered = [...D.subs.filter(s => s.id === 'gps' && D.gps), ...D.subs.filter(s => !(s.id === 'gps' && D.gps))];
+    cards.innerHTML = ordered.map(s => {
+        const status = subStatus(s);
+        const nRep = s.cols.filter(reported).length, nVar = s.cols.filter(varying).length;
+        let summary;
+        if (status === 'none') summary = 'Not reported in this log (all zero or blank).';
+        else if (s.id === 'gps' && D.gps) summary = `${gpsFix.toLocaleString()} fixes in this range (${Math.round(100 * gpsFix / Math.max(1, r.i1 - r.i0 + 1))}% of samples)`;
+        else {
+            const kf = s.cols.flatMap(colFindings);
+            const kc = keyCol(s), st2 = kc && statsOf(kc);
+            summary = kf.length ? esc(kf[0].msg) + (kf.length > 1 ? ` (+${kf.length - 1} more)` : '')
+                : `${nRep} channel${nRep === 1 ? '' : 's'}, ${nVar} changing.` + (st2 ? ` ${esc(kc)}: ${fmt(st2.min)} – ${fmt(st2.max)}${esc(sym(kc))}` : '');
+        }
+        const isGps = s.id === 'gps' && D.gps;
+        return `<div class="card ${status || ''} ${isGps ? 'wide' : ''}" role="button" tabindex="0" data-sub="${s.id}">
+            <div class="row1"><span class="name">${esc(s.name)}</span>${status ? stBadge(status) : ''}</div>
+            <div class="summary">${summary}</div>
+            ${isGps ? '<div class="mini-map"></div>' : '<canvas class="spark"></canvas>'}
+            <span class="open">Open →</span></div>`;
+    }).join('') + `<div class="card" role="button" tabindex="0" data-sub="plot"><div class="row1"><span class="name">Custom plot</span></div>
+        <div class="summary">Put any channels together on one time axis (for example the laser state against temperatures), or plot one channel against another.</div>
+        <span class="open">Open →</span></div>`;
+    cards.querySelectorAll('.card').forEach(c => {
+        const open = () => go(c.dataset.sub === 'plot' ? '#/plot' : c.dataset.sub === 'gps' && D.gps ? '#/gps' : '#/s/' + c.dataset.sub);
+        c.onclick = open;
+        c.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } };
+        const s = D.subs.find(x => x.id === c.dataset.sub);
+        if (!s) return;
+        const sp = c.querySelector('canvas.spark');
+        if (sp) drawSpark(sp, s, r);
+        const mm = c.querySelector('.mini-map');
+        if (mm) renderMiniMap(mm, r);
+    });
+
+    // Sessions (first 10; the rest behind a link)
+    const hasChecks = !!lv;
+    const sRow = s => {
+        const k = s.idx, n = s.rows;
+        let fix = '';
+        if (D.gps) { let c = 0; for (let i = s.i0; i <= s.i1; i++) c += D.gps.valid[i]; fix = `${Math.round(100 * c / Math.max(1, n))}%`; }
+        const notes = hasChecks ? [...new Set(F.filter(f => f.rows.some(i => D.tl.segOf[i] === k)).map(f => f.col))].slice(0, 3).join(', ') : '';
+        return `<tr class="click" data-k="${k}"><td class="num">${k + 1}</td><td>${fmtDay(s.start)}</td><td class="num">${hms(s.start)} – ${hms(s.end)}</td>
+            <td class="num">${formatDuration(s.end - s.start)}</td><td class="num">${n.toLocaleString()}</td>${D.gps ? `<td class="num">${fix}</td>` : ''}
+            ${hasChecks ? `<td>${stBadge(checks.sessStatus[k])}</td><td class="muted">${esc(notes)}</td>` : ''}</tr>`;
+    };
+    const SL = 10;
+    $('sessions').innerHTML = `<table class="tbl sessions"><thead><tr><th>#</th><th>Date</th><th>Time</th><th>Length</th><th>Samples</th>${D.gps ? '<th>GPS fix</th>' : ''}
+        ${hasChecks ? '<th>Status</th><th>Channels with findings</th>' : ''}</tr></thead><tbody>${segs.slice(0, SL).map(sRow).join('')}</tbody></table>
+        ${segs.length > SL ? `<button class="more-link" id="moreS">Show all ${segs.length} sessions</button>` : ''}`;
+    const wireS = () => $('sessions').querySelectorAll('tr.click').forEach(tr => tr.onclick = () => {
+        const s = segs[+tr.dataset.k];
+        setScope({ min: s.vStart, max: s.vEnd });
+    });
+    wireS();
+    if ($('moreS')) $('moreS').onclick = () => { $('sessions').querySelector('tbody').innerHTML = segs.map(sRow).join(''); $('moreS').remove(); wireS(); };
+}
+
+function focusAroundRow(i, subId) {
+    const x = D.tl.virtual[i], seg = D.tl.segments[D.tl.segOf[i]];
+    const half = Math.max(5 * 60000, (seg.vEnd - seg.vStart) * 0.15);
+    scopeHistory.push(scope);
+    scope = { min: Math.max(seg.vStart, x - half), max: Math.min(seg.vEnd, x + half) };
+    if (scope.max - scope.min < 1000) scope = { min: seg.vStart, max: seg.vEnd };
+    recompute();
+    go('#/s/' + subId);
+}
+
+function drawSpark(cv, sub, r) {
+    const W = cv.clientWidth || 200, H = 40;
+    cv.width = W * DPR;
+    cv.height = H * DPR;
+    const g = cv.getContext('2d');
+    g.scale(DPR, DPR);
+    const col = keyCol(sub);
+    if (!col) {
+        g.fillStyle = '#A1A1AA';
+        g.font = '11px sans-serif';
+        if (subStatus(sub) !== 'none') g.fillText('Settings only (nothing changes)', 0, 24);
+        return;
+    }
+    const v = values(col), xv = D.tl.virtual, segOf = D.tl.segOf;
+    const st = statsOf(col);
+    if (!st) return;
+    let lo = st.min, hi = st.max;
+    if (!(hi > lo)) hi = lo + 1;
+    const X = x => (x - r.vMin) / (r.vMax - r.vMin || 1) * (W - 2) + 1, Y = y => H - 3 - (y - lo) / (hi - lo) * (H - 6);
+    g.strokeStyle = '#111';
+    g.lineWidth = 1.2;
+    g.beginPath();
+    const step = Math.max(1, Math.floor((r.i1 - r.i0 + 1) / (W * 2)));
+    let pen = false, pk = -1;
+    for (let i = r.i0; i <= r.i1; i += step) {
+        const y = v[i], k = segOf[i];
+        if (y !== y || k < 0) { pen = false; continue; }
+        if (k !== pk) pen = false;
+        pk = k;
+        if (pen) g.lineTo(X(xv[i]), Y(y)); else g.moveTo(X(xv[i]), Y(y));
+        pen = true;
+    }
+    g.stroke();
+    const fs = colFindings(col);
+    if (fs.length) {
+        g.fillStyle = RED;
+        fs.forEach(f => f.rows.forEach(i => { const x = xv[i]; if (x === x) g.fillRect(X(x) - 1, H - 3, 2, 3); }));
+    }
+}
+
+// ---------------------------------------------------------------------
+// Subsystem page
+// ---------------------------------------------------------------------
+function defaultPlot(sub) {
+    const vary = sub.cols.filter(c => varying(c) && !(D.gps && D.gps.masked.has(c)));
+    const lines = vary.filter(c => !infoOf(c).laneable);
+    const pick = [...lines.filter(c => colFindings(c).length), ...lines.filter(c => sub.key.test(c)), ...lines.filter(c => infoOf(c).unit), ...lines];
+    const out = new Set();
+    for (const c of pick) { if (out.size >= 5) break; out.add(c); }
+    vary.filter(c => infoOf(c).laneable).slice(0, 8).forEach(c => out.add(c));
+    return out;
+}
+
+function renderDetail(page, id) {
+    const sub = D.subs.find(s => s.id === id);
+    if (!sub) { go('#/overview'); return; }
+    if (!subPlotted[id]) subPlotted[id] = defaultPlot(sub);
+    const set = subPlotted[id];
+    const status = subStatus(sub);
+    const fs = sub.cols.flatMap(colFindings).sort((a, b) => SEV_RANK[b.sev] - SEV_RANK[a.sev]);
+    page.innerHTML = `
+        <div class="print-head"><b>${esc(sub.name)}</b><span>${esc(D.fileName)} · ${esc(scopeText())}</span></div>
+        <div class="scope" id="scopeBar"></div>
+        <div class="crumbs"><button class="back noprint" id="backBtn">← Overview</button><h2>${esc(sub.name)}</h2>${status ? stBadge(status) : ''}</div>
+        ${fs.length ? `<div class="pills">${fs.map((f, k) => `<button class="pill" data-k="${k}">${stBadge(f.sev)}<span>${esc(f.msg)}</span></button>`).join('')}</div>` : ''}
+        <div id="figBox"></div>
+        <p class="hint noprint">Drag across a chart to zoom in to that time; double-click to go back.</p>
+        <h3 class="sec">Channels <span class="aside" id="chAside"></span></h3>
+        <div class="tools noprint"><input type="search" id="chSearch" placeholder="Filter channels…"><span class="hint">Tick a channel to add it to the figure</span></div>
+        <table class="tbl ch" id="chTable"></table>
+        <details class="consts" id="consts"></details>`;
+    renderScopeBar($('scopeBar'));
+    $('backBtn').onclick = () => go('#/overview');
+    page.querySelectorAll('.pill').forEach(p => p.onclick = () => { const f = fs[+p.dataset.k]; if (f.rows.length) focusAroundRow(f.rows[0], id); });
+    const drawFig = () => {
+        destroyFigures();
+        const cols = [...set].filter(c => infoOf(c) && !infoOf(c).laneable && infoOf(c).numeric);
+        const lanes = [...set].filter(c => infoOf(c) && infoOf(c).laneable);
+        new Figure($('figBox'), { title: sub.name, cols, lanes, checks });
+    };
+    drawFig();
+    const renderTable = () => {
+        const q = ($('chSearch').value || '').toLowerCase();
+        const chans = sub.cols.filter(c => varying(c) && (!q || c.toLowerCase().includes(q)));
+        const consts = sub.cols.filter(c => reported(c) && infoOf(c).constant);
+        const none = sub.cols.filter(c => !reported(c));
+        const dups = sub.cols.filter(c => infoOf(c).hidden === 'duplicate');
+        $('chAside').textContent = `${chans.length} changing · ${consts.length} constant · ${none.length} not reported` + (dups.length ? ` · ${dups.length} duplicate` : '');
+        $('chTable').innerHTML = `<thead><tr><th class="noprint"></th><th>Channel</th><th>Type</th><th class="n">Min</th><th class="n">Median</th><th class="n">Max</th>
+            <th class="n">Whole log (5–95%)</th>${checks.level ? '<th>Checks</th>' : ''}</tr></thead><tbody>` +
+            chans.map(c => {
+                const info = infoOf(c), st = statsOf(c), all = wholeLogStats(c);
+                const type = info.discrete ? (info.kind === 'boolean' ? 'on / off' : 'state') : info.unit ? unitLabel(info.unit) : 'number';
+                const nums = info.discrete
+                    ? `<td colspan="4" class="muted">${esc(info.states.join(' / ').slice(0, 80))}</td>`
+                    : `<td class="n">${fmt(st && st.min)}</td><td class="n">${fmt(st && st.med)}</td><td class="n">${fmt(st && st.max)}</td><td class="n">${all ? `${fmt(all.p05)} – ${fmt(all.p95)}` : ''}</td>`;
+                const cf = colFindings(c);
+                return `<tr><td class="noprint"><input type="checkbox" data-col="${esc(c)}" ${set.has(c) ? 'checked' : ''}></td><td>${esc(c)}</td><td class="muted">${esc(type)}${info.zeroIsMissing ? ' · 0 = no reading' : ''}</td>${nums}
+                    ${checks.level ? `<td>${cf.length ? stBadge(worstSev(cf.map(f => f.sev))) : stBadge('ok')}</td>` : ''}</tr>`;
+            }).join('') + '</tbody>';
+        $('chTable').querySelectorAll('input[type=checkbox]').forEach(cb => cb.onchange = () => {
+            if (cb.checked) set.add(cb.dataset.col); else set.delete(cb.dataset.col);
+            drawFig();
+        });
+        $('consts').innerHTML = `<summary>Settings that never change (${consts.length})${none.length ? ` and channels not reported (${none.length})` : ''}</summary>
+            <div class="kv">${consts.map(c => `<div><span>${esc(c)}</span><b>${esc(infoOf(c).constValue)}</b></div>`).join('')}</div>
+            ${none.length ? `<p class="muted small">Not reported (always 0 or blank): ${esc(none.join(', '))}</p>` : ''}
+            ${dups.length ? `<p class="muted small">Identical to another column: ${esc(dups.map(c => `${c} = ${infoOf(c).duplicateOf}`).join(', '))}</p>` : ''}`;
+    };
+    $('chSearch').oninput = renderTable;
+    renderTable();
+}
+
+// ---------------------------------------------------------------------
+// Custom plot
+// ---------------------------------------------------------------------
+function renderPlot(page) {
+    plot.cols = plot.cols.filter(c => infoOf(c));
+    page.innerHTML = `
+        <div class="print-head"><b>Custom plot</b><span>${esc(D.fileName)} · ${esc(scopeText())}</span></div>
+        <div class="scope" id="scopeBar"></div>
+        <div class="crumbs"><h2>Custom plot</h2>
+            <div class="seg noprint" role="group" aria-label="Plot type">
+                <button data-mode="time" class="${plot.mode === 'time' ? 'on' : ''}">Over time</button>
+                <button data-mode="xy" class="${plot.mode === 'xy' ? 'on' : ''}">One channel against another</button>
+            </div></div>
+        <div class="plot-layout">
+            <aside class="picker noprint" id="picker"></aside>
+            <div class="plot-main"><div id="figBox"></div>
+                <p class="hint noprint">${plot.mode === 'time'
+                    ? 'Each unit gets its own panel on a shared time axis; on/off and state channels are drawn as lanes underneath. Drag across a chart to zoom in; double-click to go back.'
+                    : 'Every sample in the time range is a point (up to 20,000 evenly spaced). Use the date filter to compare sessions.'}</p></div>
+        </div>`;
+    renderScopeBar($('scopeBar'));
+    page.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => { plot.mode = b.dataset.mode; route(); });
+    const numericChans = allChannels().filter(c => infoOf(c).numeric && (plot.showHidden || !infoOf(c).hidden) && reported(c));
+    if (plot.mode === 'xy') {
+        if (!plot.xCol || !infoOf(plot.xCol)) plot.xCol = numericChans.find(c => /range/i.test(c) && varying(c) && !D.ext[c]) || numericChans.find(c => !D.ext[c]);
+        if (!plot.yCol || !infoOf(plot.yCol)) plot.yCol = numericChans.find(c => c !== plot.xCol && varying(c) && !D.ext[c]);
+    }
+    const drawFig = () => {
+        destroyFigures();
+        const box = $('figBox');
+        if (plot.mode === 'xy') {
+            if (plot.xCol && plot.yCol) new Figure(box, { title: `${plot.yCol} against ${plot.xCol}`, mode: 'xy', xCol: plot.xCol, yCol: plot.yCol });
+            return;
+        }
+        if (!plot.cols.length) {
+            box.innerHTML = '<div class="empty-plot"><b>Pick channels on the left.</b><br>Unrelated channels can go together: each unit gets its own panel, all sharing one time axis, so patterns (for example the laser switching on and a temperature rising) line up.</div>';
+            return;
+        }
+        const cols = plot.cols.filter(c => !infoOf(c).laneable);
+        const lanes = plot.cols.filter(c => infoOf(c).laneable);
+        new Figure(box, { title: plot.cols.length <= 3 ? plot.cols.join(', ') : `${plot.cols.length} channels`, cols, lanes, checks });
+    };
+    const renderPicker = () => {
+        const el = $('picker');
+        if (plot.mode === 'xy') {
+            const opts = sel => numericChans.filter(c => !D.ext[c]).map(c => `<option ${c === sel ? 'selected' : ''}>${esc(c)}</option>`).join('');
+            el.innerHTML = `<label>Across (X)<select id="xSel">${opts(plot.xCol)}</select></label>
+                <label>Up (Y)<select id="ySel">${opts(plot.yCol)}</select></label>
+                <button class="btn ghost sm" id="swapXY">Swap</button>`;
+            $('xSel').onchange = () => { plot.xCol = $('xSel').value; drawFig(); };
+            $('ySel').onchange = () => { plot.yCol = $('ySel').value; drawFig(); };
+            $('swapXY').onclick = () => { [plot.xCol, plot.yCol] = [plot.yCol, plot.xCol]; renderPicker(); drawFig(); };
+            return;
+        }
+        const q = plot.search.toLowerCase();
+        const groups = [...D.subs.map(s => ({ name: s.name, cols: s.cols })),
+                        ...(Object.keys(D.ext).length ? [{ name: 'Bench power supply', cols: Object.keys(D.ext).filter(c => !D.subs.some(s => s.cols.includes(c))) }] : [])];
+        el.innerHTML = `<input type="search" id="pSearch" placeholder="Find a channel…" value="${esc(plot.search)}">
+            <div class="chosen">${plot.cols.map(c => `<button class="chip on" data-rm="${esc(c)}" title="Remove">${esc(c)} ✕</button>`).join('')}
+                ${plot.cols.length ? '<button class="chip" id="pClear">Clear</button>' : ''}</div>
+            <div class="plist">${groups.map(gr => {
+                const cs = gr.cols.filter(c => infoOf(c) && infoOf(c).plottable && reported(c) && (plot.showHidden || !infoOf(c).hidden) && c !== D.timeCol && (!q || c.toLowerCase().includes(q)));
+                if (!cs.length) return '';
+                return `<div class="pgroup"><div class="pg-name">${esc(gr.name)}</div>${cs.map(c => {
+                    const info = infoOf(c);
+                    const tag = info.laneable ? (info.discrete ? 'state' : 'steps') : info.unit && info.unit.symbol ? info.unit.symbol : '';
+                    return `<label><input type="checkbox" data-col="${esc(c)}" ${plot.cols.includes(c) ? 'checked' : ''}><span>${esc(c)}</span><small>${esc(tag)}</small></label>`;
+                }).join('')}</div>`;
+            }).join('')}</div>
+            <label class="inline small"><input type="checkbox" id="pHidden" ${plot.showHidden ? 'checked' : ''}> Include constant and duplicate columns</label>`;
+        const s = $('pSearch');
+        s.oninput = () => { plot.search = s.value; renderPicker(); const n = $('pSearch'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); };
+        el.querySelectorAll('[data-col]').forEach(cb => cb.onchange = () => {
+            const c = cb.dataset.col;
+            plot.cols = cb.checked ? [...plot.cols, c] : plot.cols.filter(x => x !== c);
+            renderPicker();
+            drawFig();
+        });
+        el.querySelectorAll('[data-rm]').forEach(b => b.onclick = () => { plot.cols = plot.cols.filter(x => x !== b.dataset.rm); renderPicker(); drawFig(); });
+        if ($('pClear')) $('pClear').onclick = () => { plot.cols = []; renderPicker(); drawFig(); };
+        $('pHidden').onchange = () => { plot.showHidden = $('pHidden').checked; renderPicker(); };
+    };
+    renderPicker();
+    drawFig();
+}
+
+// ---------------------------------------------------------------------
+// GPS page wrapper
+// ---------------------------------------------------------------------
+function renderGps(page) {
+    page.innerHTML = `
+        <div class="print-head"><b>GPS track</b><span>${esc(D.fileName)} · ${esc(scopeText())}</span></div>
+        <div class="scope" id="scopeBar"></div>
+        <div class="crumbs"><button class="back noprint" id="backBtn">← Overview</button><h2>GPS track</h2></div>
+        <div id="gpsRoot"></div>`;
+    renderScopeBar($('scopeBar'));
+    $('backBtn').onclick = () => go('#/overview');
+    renderGpsPage($('gpsRoot'));
+}
+
+// ---------------------------------------------------------------------
+// Report
+// ---------------------------------------------------------------------
+function reportFacts() {
+    const r = scopeRows(scope), segs = D.tl.segments.filter(s => s.vEnd >= r.vMin && s.vStart <= r.vMax);
+    const facts = [];
+    const first = segs.length ? segs[0].start : NaN, last = segs.length ? segs[segs.length - 1].end : NaN;
+    facts.push({ text: `${segs.length} power-on session${segs.length === 1 ? '' : 's'}, ${formatDuration(loggedTime())} of logging between ${fmtDateTime(first)} and ${fmtDateTime(last)}.` });
+    // Hottest temperature
+    const temps = allChannels().filter(c => varying(c) && infoOf(c).unit && TEMP_KEYS.has(infoOf(c).unit.key));
+    let hot = null;
+    temps.forEach(c => { const st = statsOf(c); if (st && (!hot || st.max > hot.max)) hot = { col: c, max: st.max, i: st.maxI }; });
+    if (hot) facts.push({ text: `Hottest reading: ${hot.col} ${fmt(hot.max)}${sym(hot.col)} at ${fmtDateTime(D.times[hot.i])}.` });
+    // On-time of switching channels (booleans that change)
+    allChannels().filter(c => varying(c) && infoOf(c).kind === 'boolean' && !OVERRIDE_NAME.test(c) && !FAULT_NAME.test(c)).slice(0, 3).forEach(c => {
+        const v = values(c);
+        let on = 0, n = 0;
+        for (let i = r.i0; i <= r.i1; i++) if (v[i] === v[i]) { n++; if (v[i] === 1) on++; }
+        if (n) facts.push({ text: `${c} on in ${Math.round(100 * on / n)}% of samples (about ${formatDuration(on * D.tl.medianDt)}).` });
+    });
+    // Fault columns, as reported by the unit
+    const faultCols = allChannels().filter(c => infoOf(c).discrete && FAULT_NAME.test(c));
+    if (faultCols.length) {
+        const hits = [];
+        faultCols.forEach(c => {
+            const info = infoOf(c), v = values(c), bad = new Map();
+            for (let i = r.i0; i <= r.i1; i++) { const x = v[i]; if (x === x && !OK_VALUE.test(info.states[x])) bad.set(info.states[x], (bad.get(info.states[x]) || 0) + 1); }
+            bad.forEach((n, s) => hits.push(`${c} = ${s} (${n.toLocaleString()} samples)`));
+        });
+        facts.push({ text: hits.length ? `Fault states reported by the unit: ${hits.join('; ')}.` : `No fault states reported (${faultCols.length} fault column${faultCols.length > 1 ? 's' : ''}).`, flag: hits.length > 0 });
+    }
+    if (D.gps) {
+        let fix = 0;
+        for (let i = r.i0; i <= r.i1; i++) fix += D.gps.valid[i];
+        const noFix = segs.filter(s => { for (let i = s.i0; i <= s.i1; i++) if (D.gps.valid[i]) return false; return true; }).map(s => s.idx + 1);
+        facts.push({ text: `GPS fix in ${Math.round(100 * fix / Math.max(1, r.i1 - r.i0 + 1))}% of samples (${fix.toLocaleString()} fixes)` + (noFix.length ? `; no fix in session${noFix.length > 1 ? 's' : ''} ${noFix.slice(0, 12).join(', ')}${noFix.length > 12 ? '…' : ''}.` : '.') });
+    }
+    const consts = D.headers.filter(h => infoOf(h).hidden === 'constant');
+    const zeros = consts.filter(h => !reported(h));
+    facts.push({ text: `${consts.length} of ${D.headers.length} columns never change (listed at the end)${zeros.length ? `; ${zeros.length} are always 0, probably not reported by this unit` : ''}.` });
+    if (checks.level) {
+        const F = checks.findings;
+        facts.push({ text: `${checks.level.label} checks: ${F.length ? `${F.length} finding${F.length > 1 ? 's' : ''}` : 'nothing flagged'}.`, flag: F.length > 0 });
+        F.slice(0, 6).forEach(f => facts.push({ text: f.msg, flag: f.sev === 'flag', sub: true }));
+    }
+    return facts;
+}
+
+function renderReport(page) {
+    const r = scopeRows(scope), segs = D.tl.segments.filter(s => s.vEnd >= r.vMin && s.vStart <= r.vMax);
+    const facts = reportFacts();
+    const n = r.i1 - r.i0 + 1;
+    page.innerHTML = `
+        <div class="scope noprint" id="scopeBar"></div>
+        <div class="report-tools noprint">
+            <span class="hint">A one-page summary of the time range above. Copy any figure into an email or document, or print / save the whole report as a PDF.</span>
+            <button class="btn ghost sm" id="copySummary">Copy summary text</button>
+            <button class="btn sm" id="printBtn">Print / save PDF</button>
+        </div>
+        <article class="report">
+            <div class="rep-kicker">Health log report</div>
+            <h1>${esc(D.fileName)}</h1>
+            <div class="rep-grid">
+                <div><span>Date range</span><b>${esc(scopeText().replace(/^All data · /, ''))}</b></div>
+                <div><span>Logging time</span><b>${formatDuration(loggedTime())} in ${segs.length} session${segs.length === 1 ? '' : 's'}</b></div>
+                <div><span>Samples</span><b>${n.toLocaleString()} rows · every ${formatDuration(D.tl.medianDt)} · ${D.headers.length} columns</b></div>
+                <div><span>Checks</span><b>${checks.level ? checks.level.label : 'Off'}${baselineFiles.length ? ` · vs ${baselineFiles.length} older log${baselineFiles.length > 1 ? 's' : ''}` : ''}</b></div>
+            </div>
+            <h2>Key facts</h2>
+            <ul class="facts">${facts.map(f => `<li class="${f.flag ? 'flag' : ''} ${f.sub ? 'sub' : ''}">${esc(f.text)}</li>`).join('')}</ul>
+            <h2>Sessions</h2>
+            <table class="tbl compact"><thead><tr><th>#</th><th>Start</th><th>End</th><th>Length</th><th class="n">Samples</th>${D.gps ? '<th class="n">GPS fix</th>' : ''}</tr></thead>
+                <tbody>${segs.slice(0, 40).map(s => {
+                    let fix = 0;
+                    if (D.gps) for (let i = s.i0; i <= s.i1; i++) fix += D.gps.valid[i];
+                    return `<tr><td>${s.idx + 1}</td><td>${fmtDateTime(s.start)}</td><td>${hms(s.end)}</td><td>${formatDuration(s.end - s.start)}</td><td class="n">${s.rows.toLocaleString()}</td>${D.gps ? `<td class="n">${Math.round(100 * fix / Math.max(1, s.rows))}%</td>` : ''}</tr>`;
+                }).join('')}</tbody></table>
+            ${segs.length > 40 ? `<p class="muted small">First 40 of ${segs.length} sessions.</p>` : ''}
+            <h2>Figures</h2>
+            <div id="repFigs"></div>
+            <h2>Channel summary</h2>
+            <table class="tbl compact" id="repChannels"></table>
+            <details class="consts" id="repConsts"></details>
+            <footer class="rep-foot">Generated ${esc(new Date().toLocaleString())} from ${esc(D.fileName)} · Health Log Viewer ${esc(APP_VERSION)} ·
+                <a href="https://github.com/Nat-As/Health-Log-Viewer.github.io" target="_blank" rel="noopener">Source code on Github</a></footer>
+        </article>`;
+    renderScopeBar($('scopeBar'));
+    $('printBtn').onclick = () => window.print();
+    $('copySummary').onclick = () => copySummary(facts);
+
+    // Figures picked automatically from what this log contains
+    const box = $('repFigs');
+    let num = 0;
+    const chans = allChannels().filter(c => varying(c) && !(D.gps && D.gps.masked.has(c)));
+    const byUnit = keys => chans.filter(c => !infoOf(c).laneable && infoOf(c).numeric && infoOf(c).unit && keys.includes(infoOf(c).unit.key));
+    const temps = byUnit(['temp_c', 'temp_f', 'temp']).slice(0, 6);
+    if (temps.length) new Figure(box, { title: `Figure ${++num}. Temperatures`, cols: temps, checks });
+    const elec = [...byUnit(['v', 'mv']).slice(0, 3), ...byUnit(['a', 'ma']).slice(0, 3), ...byUnit(['w', 'mw']).slice(0, 2)];
+    if (elec.length) new Figure(box, { title: `Figure ${++num}. Power and electrical`, cols: elec, checks });
+    const lanes = chans.filter(c => infoOf(c).laneable).slice(0, 10);
+    if (lanes.length) new Figure(box, { title: `Figure ${++num}. States`, cols: [], lanes, checks });
+    if (D.gps && D.gps.count) {
+        const fig = document.createElement('figure');
+        fig.className = 'fig';
+        fig.innerHTML = `<div class="fig-head"><div class="fig-titles"><div class="fig-title">Figure ${++num}. GPS track</div>
+            <div class="fig-sub">${esc(scopeText())}</div></div></div><div class="rep-map" id="repMap"></div>
+            <figcaption class="fig-cap">Red: GPS track; dashed: movement between sessions with no fix. Map © OpenStreetMap contributors.
+            ${ON_DISK ? 'Map tiles only load on the hosted site, not from a file on disk.' : ''} Print / save PDF includes the map.</figcaption>`;
+        box.appendChild(fig);
+        renderMiniMap($('repMap'), r);
+    }
+
+    // Channel summary: every channel that changes
+    const lv = checks.level;
+    const rows = chans.filter(c => infoOf(c).numeric);
+    $('repChannels').innerHTML = `<thead><tr><th>Channel</th><th>Unit</th><th class="n">Min</th><th class="n">Mean</th><th class="n">Max</th><th class="n">Whole log (5–95%)</th>${lv ? '<th class="n">Flags</th>' : ''}</tr></thead><tbody>` +
+        rows.map(c => {
+            const st = statsOf(c), all = wholeLogStats(c), u = infoOf(c).unit, cf = colFindings(c);
+            const nFlag = cf.reduce((a, f) => a + f.count, 0);
+            return `<tr><td>${esc(c)}</td><td>${esc(u && u.symbol ? u.symbol : '')}</td><td class="n">${fmt(st && st.min)}</td><td class="n">${fmt(st && st.mean)}</td><td class="n">${fmt(st && st.max)}</td>
+                <td class="n">${all ? `${fmt(all.p05)} – ${fmt(all.p95)}` : ''}</td>${lv ? `<td class="n ${nFlag ? 'flagtxt' : ''}">${nFlag ? '▲ ' + nFlag.toLocaleString() : '–'}</td>` : ''}</tr>`;
+        }).join('') + '</tbody>';
+    const consts = D.headers.filter(h => infoOf(h).hidden === 'constant' && reported(h));
+    const zeros = D.headers.filter(h => infoOf(h).hidden === 'constant' && !reported(h));
+    const empty = D.headers.filter(h => infoOf(h).hidden === 'empty');
+    const dups = D.headers.filter(h => infoOf(h).hidden === 'duplicate');
+    $('repConsts').innerHTML = `<summary>Settings that never change (${consts.length} constant, ${zeros.length} always 0${empty.length ? `, ${empty.length} empty` : ''}${dups.length ? `, ${dups.length} duplicate` : ''})</summary>
+        <div class="kv">${consts.map(c => `<div><span>${esc(c)}</span><b>${esc(infoOf(c).constValue)}</b></div>`).join('')}</div>
+        ${zeros.length ? `<p class="muted small">Always 0: ${esc(zeros.join(', '))}</p>` : ''}
+        ${empty.length ? `<p class="muted small">Empty: ${esc(empty.join(', '))}</p>` : ''}
+        ${dups.length ? `<p class="muted small">Identical to another column: ${esc(dups.map(c => `${c} = ${infoOf(c).duplicateOf}`).join(', '))}</p>` : ''}`;
+}
+
+async function copySummary(facts) {
+    const head = `Health log report: ${D.fileName}\n${scopeText()}\n\n`;
+    const text = head + facts.map(f => `${f.sub ? '    ' : ''}- ${f.text}`).join('\n') + `\n\n(Health Log Viewer ${APP_VERSION})`;
+    const html = `<p><b>Health log report: ${esc(D.fileName)}</b><br>${esc(scopeText())}</p><ul>${facts.map(f => `<li>${f.flag ? '<b style="color:#B91C1C">▲</b> ' : ''}${esc(f.text)}</li>`).join('')}</ul><p style="color:#71717A;font-size:11px">Health Log Viewer ${esc(APP_VERSION)}</p>`;
+    try {
+        await navigator.clipboard.write([new ClipboardItem({ 'text/plain': new Blob([text], { type: 'text/plain' }), 'text/html': new Blob([html], { type: 'text/html' }) })]);
+        toast('Summary copied. Paste it into your email or document.');
+    } catch (e) {
+        try { await navigator.clipboard.writeText(text); toast('Summary copied as plain text.'); } catch (e2) { toast('Copying isn\'t allowed here.'); }
+    }
+}
+
+// ---------------------------------------------------------------------
+// Router
+// ---------------------------------------------------------------------
+function go(hash) {
+    if (location.hash === hash) route(); else location.hash = hash;
+}
+
+function route() {
+    const h = location.hash || '';
+    const page = $('page');
+    stopGpsPlay();
+    destroyFigures();
+    if (miniMap) { miniMap.remove(); miniMap = null; }
+    if (gpsView.map && !h.startsWith('#/gps')) { gpsView.map.remove(); gpsView.map = null; gpsView.fig = null; }
+    const loaded = !!D;
+    document.body.classList.toggle('loaded', loaded);
+    $('viewDrop').classList.toggle('hidden', loaded);
+    $('viewApp').classList.toggle('hidden', !loaded);
+    document.querySelectorAll('.tabs a').forEach(a => a.classList.remove('on'));
+    if (!loaded) return;
+    let view = 'overview';
+    if (h.startsWith('#/s/')) view = 'detail';
+    else if (h === '#/plot') view = 'plot';
+    else if (h === '#/gps' && D.gps) view = 'gps';
+    else if (h === '#/report') view = 'report';
+    const tab = { overview: 'overview', detail: 'overview', plot: 'plot', gps: 'gps', report: 'report' }[view];
+    const t = document.querySelector(`.tabs a[data-tab="${tab}"]`);
+    if (t) t.classList.add('on');
+    page.className = 'wrap view-' + view;
+    if (view === 'overview') renderOverview(page);
+    else if (view === 'detail') renderDetail(page, decodeURIComponent(h.slice(4)));
+    else if (view === 'plot') renderPlot(page);
+    else if (view === 'gps') renderGps(page);
+    else renderReport(page);
+}

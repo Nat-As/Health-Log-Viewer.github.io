@@ -1,28 +1,28 @@
 # Health-Log-Viewer
-Visualize system health log csv files
+Visualize system health log CSV files in the browser. Logs are never uploaded; only OpenStreetMap map tiles are fetched.
 
 Website available at: [https://nat-as.github.io/Health-Log-Viewer.github.io/](https://nat-as.github.io/Health-Log-Viewer.github.io/)
 
+# Using it
+Drop a health log CSV on the page (or anywhere, any time, to open another).
++ **Overview**: what's in the log, one card per subsystem (rangefinder, motor, laser, thermal, power, ...), a live map preview, and the power-on sessions
++ **Date filter** (top of every page): click a session or a day, pick dates, or drag across any chart. Double-click a chart (or Back) for the previous range
++ **Checks** (overview, off by default): Low / Moderate / Extreme flag outliers against the whole log (and any older logs added with *More → Compare with older logs*), fault states the unit reported and overrides. The first 5 / 3 / 1 minutes after each power-on are ignored
++ **Subsystem pages**: click a card. Channels are grouped by unit on a shared time axis, states drawn as lanes; tick channels in the table to add them
++ **Custom plot**: put any channels together (e.g. `LaserOutput` with `LaserDiodeTemp_C`) or plot one channel against another
++ **GPS**: map with a time slider, Play (sweeps the range in 5 s) and state lanes that follow the slider; the map keeps your zoom until *Reset zoom*. Export KML (Google Earth) or GPX
++ **Report**: one printable page with key facts, sessions, figures and a channel summary. *Print / save PDF*, or *Copy summary text* for an email
++ **Copy image** on any figure puts a titled PNG on the clipboard to paste into an email or document
++ *More* menu: BK Precision power-supply overlay, CSV of the selected time range, GPS export, print
+
+Data handling: field types and units are detected from the column names (`_C`, `_V`, `_A`, `_W`, `_m`, `_s`, `_%`, ...). Temperatures reading exactly 0 while a sensor isn't reporting are treated as missing; mode/state/fault columns logged as numbers are shown as states; constant, empty and duplicate columns are listed as settings instead of being plotted; rows without a GPS fix (`0, 0` or `Source = None`) are skipped. Large logs (hundreds of thousands of rows) are streamed into compact columns.
+
+Map tiles only load on the hosted site: OpenStreetMap blocks tile requests from a page opened as a file on disk.
+
+# Code
+`index.html` (markup), `css/app.css`, and plain scripts in `js/`: `data.js` (parsing, types, sessions, GPS), `checks.js`, `charts.js` (figures and image export), `gps.js`, `views.js` (pages and router), `app.js` (loading, menus). No build step.
+
 # Versioning
-The current version is shown in the page header. **Bump it on every code change**: edit
+The current version is shown in the page footer. **Bump it on every code change**: edit
 `<p id="appVersion">` in `index.html` using [semver](https://semver.org/) (PATCH = fixes, MINOR = features,
 MAJOR = breaking changes), add an entry to [CHANGELOG.md](CHANGELOG.md), and tag the release `vX.Y.Z`.
-
-# Features
-+ Graph Health Log CSVs with auto scaling
-+ Select multiple series to plot simultaneously
-+ Added zoom feature - shift + click to select zoom area
-+ Automatic field type detection (timestamp, boolean, state/enum, integer, numeric) with units inferred from column suffixes (`_C`, `_V`, `_A`, `_W`, `_m`, `_s`, `_%`, ...)
-+ Y axes labeled by unit (e.g. `Temperature (°C)`), up to two axes; booleans/states plot as step lines with the lowest state 10% above the bottom and the highest 10% below the top
-+ Idle gaps (system off / no data) are collapsed on the time axis so each startup gets its own space; dashed lines and labels mark each discontinuity and its duration. Threshold is automatic or selectable
-+ Handles large logs: min/max decimation and no per-point markers on dense series
-+ GPS support: when `Latitude`/`Longitude` (or `Lat`/`Lon`) columns are present, rows without a fix (`0, 0` or `Source = None`) are treated as missing, and an **Export GPS** panel at the bottom of the page saves the path as:
-  + **KML**: opens in Google Earth on satellite imagery, with a time slider to replay the path
-  + **GPX**: the universal GPS track format (time-stamped, split into segments at logging gaps)
-  + Optionally only the currently zoomed time range. Files are generated in the browser; nothing is uploaded
-+ Cleans up common log quirks: temperatures that read exactly 0 while the sensor isn't reporting are treated as missing; mode/state columns logged as numbers are shown as states; constant, empty and duplicate columns are hidden from the column list
-+ Sessions table (one row per power-on session; click to zoom) and a list of the settings that never change
-+ GPS map: the track is drawn on an [OpenStreetMap](https://www.openstreetmap.org/) map in the page
-  + A time slider moves a dot to where the unit was at that time; **Play** sweeps the whole track in 5 seconds
-  + The map starts framed on all GPS points; once you zoom or pan, it keeps your view until you click **Reset Zoom**
-  + The track stays in the browser; only the map tiles for the area in view are downloaded from OpenStreetMap
