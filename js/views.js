@@ -121,12 +121,49 @@ function subStatus(sub) {
 // ---------------------------------------------------------------------
 // Date filter bar
 // ---------------------------------------------------------------------
+// Calendar day of a session (local time, with the year so logs spanning years don't collide)
+function dayKey(t) {
+    if (!isFinite(t)) return '';
+    const d = new Date(t);
+    return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+
+// Sessions on the days the current range touches: all of them when nothing is filtered.
+// Sessions on other days are hidden; sessions on the selected days but outside the range stay
+// listed (dimmed) so the user can switch between sessions of the same day.
+function sessionsOnScopeDays() {
+    const segs = D.tl.segments;
+    if (!scope) return segs;
+    const inRange = s => s.vEnd >= scope.min && s.vStart <= scope.max;
+    const ov = segs.filter(inRange);
+    if (!ov.length) return segs;
+    // Selected days: from the day the range starts to the day the last session in it starts
+    // (a session running past midnight doesn't pull in the next day)
+    const lo = dayKey(toReal(Math.max(scope.min, ov[0].vStart)));
+    const hi = dayKey(toReal(Math.max(scope.min, ov[ov.length - 1].vStart)));
+    return segs.filter(s => { const k = dayKey(s.start); return (k >= lo && k <= hi) || inRange(s); });
+}
+
+function sessionsNote(onDays, hiddenN) {
+    const nd = new Set(onDays.map(s => dayKey(s.start))).size;
+    return `${onDays.length.toLocaleString()} session${onDays.length === 1 ? '' : 's'} on the selected ${nd === 1 ? 'day' : nd + ' days'} · ${hiddenN.toLocaleString()} on other days hidden`;
+}
+
 function renderScopeBar(el) {
     const segs = D.tl.segments, r = scopeRows(scope);
-    const days = [...new Set(segs.map(s => fmtDayShort(s.start)))];
+    const dayMap = new Map();          // dayKey -> sessions that start on that day
+    segs.forEach(s => { const k = dayKey(s.start); if (!dayMap.has(k)) dayMap.set(k, []); dayMap.get(k).push(s); });
+    const days = [...dayMap.keys()].filter(Boolean);
+    const multiYear = days.length && days[0].slice(0, 4) !== days[days.length - 1].slice(0, 4);
+    const dayLabel = k => { const t = dayMap.get(k)[0].start; return multiYear ? fmtDay(t) : fmtDayShort(t); };
+    // The day the range covers exactly (to highlight its chip), if any
+    const daySpan = k => { const ss = dayMap.get(k); return { min: ss[0].vStart, max: ss[ss.length - 1].vEnd }; };
+    const curDay = scope ? days.find(k => { const d = daySpan(k); return Math.abs(d.min - scope.min) < 1000 && Math.abs(d.max - scope.max) < 1000; }) : null;
     const sessStatus = checks && checks.level ? checks.sessStatus : null;
     const MAX_STRIP = 400;
-    const shown = segs.length > MAX_STRIP ? segs.filter(s => s.vEnd >= r.vMin && s.vStart <= r.vMax).slice(0, MAX_STRIP) : segs;
+    const onDays = sessionsOnScopeDays();
+    const shown = onDays.slice(0, MAX_STRIP);
+    const hiddenN = segs.length - onDays.length;
     el.innerHTML = `
         <div class="scope-head">
             <span class="lbl">Showing</span><strong>${esc(scopeText())}</strong>
@@ -134,12 +171,13 @@ function renderScopeBar(el) {
             <div class="right noprint">
                 <button class="chip ${scope ? '' : 'on'}" data-scope="all">All</button>
                 ${segs.length > 1 ? '<button class="chip" data-scope="last">Last session</button>' : ''}
-                ${days.length > 1 && days.length <= 10 ? days.map(d => `<button class="chip" data-day="${esc(d)}">${esc(d)}</button>`).join('') : ''}
-                ${days.length > 10 ? `<select class="chip" data-days><option value="">Day…</option>${days.map(d => `<option>${esc(d)}</option>`).join('')}</select>` : ''}
+                ${days.length > 1 && days.length <= 10 ? days.map(d => `<button class="chip ${d === curDay ? 'on' : ''}" data-day="${d}">${esc(dayLabel(d))}</button>`).join('') : ''}
+                ${days.length > 10 ? `<select class="chip ${curDay ? 'on' : ''}" data-days><option value="">Day…</option>${days.map(d => `<option value="${d}" ${d === curDay ? 'selected' : ''}>${esc(dayLabel(d))} (${dayMap.get(d).length})</option>`).join('')}</select>` : ''}
                 <button class="chip" data-scope="custom">Dates…</button>
                 ${scopeHistory.length ? '<button class="chip" data-scope="back" title="Previous range (or double-click a chart)">↶ Back</button>' : ''}
             </div>
         </div>
+        ${hiddenN ? `<p class="strip-note noprint">${sessionsNote(onDays, hiddenN)}${onDays.length > MAX_STRIP ? ` · first ${MAX_STRIP} shown` : ''}</p>` : ''}
         <div class="strip noprint">${shown.map(s => {
             const k = s.idx;
             const inS = s.vEnd >= r.vMin && s.vStart <= r.vMax;
@@ -150,18 +188,14 @@ function renderScopeBar(el) {
         }).join('')}</div>
         <div class="datepop hidden noprint">From <input type="datetime-local" step="1" class="dfrom"> to <input type="datetime-local" step="1" class="dto">
             <button class="btn sm dapply">Apply</button></div>`;
-    const daySegs = d => segs.filter(s => fmtDayShort(s.start) === d);
     el.querySelector('[data-scope=all]').onclick = () => setScope(null);
     const last = el.querySelector('[data-scope=last]');
     if (last) last.onclick = () => { const s = segs[segs.length - 1]; setScope({ min: s.vStart, max: s.vEnd }); };
     const back = el.querySelector('[data-scope=back]');
     if (back) back.onclick = scopeBack;
-    el.querySelectorAll('[data-day]').forEach(b => b.onclick = () => {
-        const ss = daySegs(b.dataset.day);
-        setScope({ min: ss[0].vStart, max: ss[ss.length - 1].vEnd });
-    });
+    el.querySelectorAll('[data-day]').forEach(b => b.onclick = () => setScope(daySpan(b.dataset.day)));
     const dsel = el.querySelector('[data-days]');
-    if (dsel) dsel.onchange = () => { const ss = daySegs(dsel.value); if (ss.length) setScope({ min: ss[0].vStart, max: ss[ss.length - 1].vEnd }); };
+    if (dsel) dsel.onchange = () => { if (dayMap.has(dsel.value)) setScope(daySpan(dsel.value)); };
     el.querySelectorAll('.sess').forEach(b => b.onclick = e => {
         const s = segs[+b.dataset.k];
         if (e.shiftKey && scope) setScope({ min: Math.min(scope.min, s.vStart), max: Math.max(scope.max, s.vEnd) });
@@ -176,7 +210,7 @@ function renderScopeBar(el) {
     };
     pop.querySelector('.dapply').onclick = () => {
         const a = new Date(pop.querySelector('.dfrom').value).getTime(), b = new Date(pop.querySelector('.dto').value).getTime();
-        if (isFinite(a) && isFinite(b) && b > a) setScope({ min: toVirtual(a, true), max: toVirtual(b, true) });
+        if (isFinite(a) && isFinite(b) && b > a) setScope({ min: toVirtual(a, true), max: toVirtual(b, 'end') });
         else toast('Pick a start time before the end time.');
     };
 }
@@ -228,6 +262,7 @@ function renderOverview(page) {
         <h3 class="sec">Subsystems <span class="aside">click a card for its charts</span></h3>
         <div class="cards" id="cards"></div>
         <h3 class="sec">Power-on sessions <span class="aside">click one to show only that session</span></h3>
+        <p class="muted small" id="sessNote"></p>
         <div id="sessions"></div>`;
     renderScopeBar($('scopeBar'));
     page.querySelectorAll('[data-level]').forEach(b => b.onclick = () => {
@@ -305,16 +340,21 @@ function renderOverview(page) {
             <td class="num">${formatDuration(s.end - s.start)}</td><td class="num">${n.toLocaleString()}</td>${D.gps ? `<td class="num">${fix}</td>` : ''}
             ${hasChecks ? `<td>${stBadge(checks.sessStatus[k])}</td><td class="muted">${esc(notes)}</td>` : ''}</tr>`;
     };
+    // Only the sessions on the selected days; the ones outside the range itself are dimmed
     const SL = 10;
+    const onDays = sessionsOnScopeDays(), hiddenN = segs.length - onDays.length;
+    if (hiddenN) $('sessNote').textContent = sessionsNote(onDays, hiddenN) + '.';
+    else $('sessNote').remove();
+    const sRowIn = s => sRow(s).replace('<tr class="click"', `<tr class="click${s.vEnd >= r.vMin && s.vStart <= r.vMax ? '' : ' out'}"`);
     $('sessions').innerHTML = `<table class="tbl sessions"><thead><tr><th>#</th><th>Date</th><th>Time</th><th>Length</th><th>Samples</th>${D.gps ? '<th>GPS fix</th>' : ''}
-        ${hasChecks ? '<th>Status</th><th>Channels with findings</th>' : ''}</tr></thead><tbody>${segs.slice(0, SL).map(sRow).join('')}</tbody></table>
-        ${segs.length > SL ? `<button class="more-link" id="moreS">Show all ${segs.length} sessions</button>` : ''}`;
+        ${hasChecks ? '<th>Status</th><th>Channels with findings</th>' : ''}</tr></thead><tbody>${onDays.slice(0, SL).map(sRowIn).join('')}</tbody></table>
+        ${onDays.length > SL ? `<button class="more-link" id="moreS">Show all ${onDays.length.toLocaleString()} sessions</button>` : ''}`;
     const wireS = () => $('sessions').querySelectorAll('tr.click').forEach(tr => tr.onclick = () => {
         const s = segs[+tr.dataset.k];
         setScope({ min: s.vStart, max: s.vEnd });
     });
     wireS();
-    if ($('moreS')) $('moreS').onclick = () => { $('sessions').querySelector('tbody').innerHTML = segs.map(sRow).join(''); $('moreS').remove(); wireS(); };
+    if ($('moreS')) $('moreS').onclick = () => { $('sessions').querySelector('tbody').innerHTML = onDays.map(sRowIn).join(''); $('moreS').remove(); wireS(); };
 }
 
 function focusAroundRow(i, subId) {

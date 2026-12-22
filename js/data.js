@@ -512,7 +512,9 @@ function toReal(v) {
     return NaN;
 }
 
-// Real time -> virtual position (null inside an idle gap; clamps before the first / after the last)
+// Real time -> virtual position (null inside an idle gap; clamps before the first / after the last).
+// clamp: true snaps a time inside a gap forward to the next session (a range start);
+// 'end' snaps it back to the end of the previous session (a range end).
 function toVirtual(t, clamp) {
     const segs = D.tl.segments, tol = D.tl.medianDt;
     if (t < segs[0].start) return clamp ? segs[0].vStart : segs[0].vStart + (t - segs[0].start);
@@ -523,6 +525,12 @@ function toVirtual(t, clamp) {
         else return s.vStart + Math.min(Math.max(t - s.start, 0), s.vEnd - s.vStart);
     }
     if (!clamp) return null;
+    if (clamp === 'end') {
+        // Inside a gap: snap back to the end of the previous session
+        let prev = segs[0];
+        for (const s of segs) { if (s.end < t) prev = s; else break; }
+        return prev.vEnd;
+    }
     // Inside a gap: snap to the start of the next session
     const next = segs.find(s => s.start > t);
     return next ? next.vStart : segs[segs.length - 1].vEnd;

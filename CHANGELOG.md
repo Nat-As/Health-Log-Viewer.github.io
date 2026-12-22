@@ -9,6 +9,16 @@ change using [semantic versioning](https://semver.org/) and add an entry here:
 
 Each release is tagged in git as `vX.Y.Z`.
 
+## v2.1.0 (2026-12-22)
+Session lists follow the date filter, for long logs with many days and hundreds of sessions.
+- Picking a day, a date range or a session hides the sessions on other days, in both the session
+  strip of the date bar and the overview's session table; a note says how many are hidden.
+  Sessions on the selected days but outside the range stay listed, dimmed, to switch between them.
+- A session that runs past midnight belongs to the day it started on.
+- Days are told apart by year (labels show the year when a log spans years), the day list shows
+  each day's session count, and the selected day stays highlighted.
+- Fix: a "Dates…" end time that falls between sessions no longer pulls in the next session.
+
 ## v2.0.0 (2026-12-22)
 Redesigned around "drop a log, see what's in it". Breaking: the column-picker page, chart-type
 buttons (line / scatter / bar) and the idle-gap setting are gone; idle gaps are always collapsed.

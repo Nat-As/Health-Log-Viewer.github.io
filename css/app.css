@@ -127,6 +127,8 @@ footer .privacy { margin-left: auto; }
 .strip .sess.warn { border-bottom-color: var(--amber); }
 .strip .sess.flag { border-bottom-color: var(--red); }
 .strip .sess.out { opacity: .35; }
+.strip-note { margin: 6px 0 0; font-size: 12px; color: var(--ink-3, #71717A); }
+.tbl.sessions tr.out td { opacity: .45; }
 .strip .sess.sel { outline: 2px solid var(--ink); outline-offset: -1px; opacity: 1; }
 .strip .sess:hover { background: #E4E4E7; }
 .datepop { margin-top: 10px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 13px; }
