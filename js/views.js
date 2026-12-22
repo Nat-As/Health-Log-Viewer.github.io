@@ -79,6 +79,27 @@ function varying(col) {
     return info && info.plottable && !info.constant && !info.hidden && reported(col);
 }
 
+// Does a channel change at all within the current time range? Plots leave channels that stay
+// flat in the range (e.g. a fan state that never switches) unticked by default.
+// Missing readings don't count as a change. Cached until the range changes.
+function changesInScope(col) {
+    const key = '__chg|' + col;
+    if (statsCache.has(key)) return statsCache.get(key);
+    const info = infoOf(col);
+    let res = false;
+    if (info && !info.constant && info.kind !== 'empty') {
+        const r = scopeRows(scope), ext = D.ext[col];
+        let first = NaN;
+        const see = x => { if (x !== x) return false; if (first !== first) { first = x; return false; } return x !== first; };
+        if (ext) { for (let i = 0; i < ext.x.length && !res; i++) if (ext.x[i] >= r.vMin && ext.x[i] <= r.vMax) res = see(ext.y[i]); }
+        else { const v = values(col); for (let i = r.i0; i <= r.i1 && !res; i++) res = see(v[i]); }
+    }
+    statsCache.set(key, res);
+    return res;
+}
+
+const varyingInScope = col => varying(col) && changesInScope(col);
+
 function scopeText() {
     const segs = D.tl.segments;
     const r = scopeRows(scope);
@@ -222,7 +243,8 @@ function renderScopeBar(el) {
 // Overview
 // ---------------------------------------------------------------------
 function keyCol(sub) {
-    const vary = sub.cols.filter(c => varying(c) && infoOf(c).numeric && !(D.gps && D.gps.masked.has(c)));
+    const all = sub.cols.filter(c => varying(c) && infoOf(c).numeric && !(D.gps && D.gps.masked.has(c)));
+    const vary = all.some(changesInScope) ? all.filter(changesInScope) : all;
     return vary.find(c => sub.key.test(c) && infoOf(c).distinct > 6) ||
            vary.find(c => colFindings(c).length) || vary.find(c => infoOf(c).unit && infoOf(c).distinct > 6) ||
            vary.find(c => infoOf(c).distinct > 6) || vary[0] || null;
@@ -413,8 +435,9 @@ function drawSpark(cv, sub, r) {
 // ---------------------------------------------------------------------
 // Subsystem page
 // ---------------------------------------------------------------------
+// Default ticks for a subsystem page: only channels that change in the current range
 function defaultPlot(sub) {
-    const vary = sub.cols.filter(c => varying(c) && !(D.gps && D.gps.masked.has(c)));
+    const vary = sub.cols.filter(c => varyingInScope(c) && !(D.gps && D.gps.masked.has(c)));
     const lines = vary.filter(c => !infoOf(c).laneable);
     const pick = [...lines.filter(c => colFindings(c).length), ...lines.filter(c => sub.key.test(c)), ...lines.filter(c => infoOf(c).unit), ...lines];
     const out = new Set();
@@ -426,8 +449,8 @@ function defaultPlot(sub) {
 function renderDetail(page, id) {
     const sub = D.subs.find(s => s.id === id);
     if (!sub) { go('#/overview'); return; }
-    if (!subPlotted[id]) subPlotted[id] = defaultPlot(sub);
-    const set = subPlotted[id];
+    // Until the user ticks or unticks a channel, the defaults follow the date range
+    const set = subPlotted[id] || defaultPlot(sub);
     const status = subStatus(sub);
     const fs = sub.cols.flatMap(colFindings).sort((a, b) => SEV_RANK[b.sev] - SEV_RANK[a.sev]);
     page.innerHTML = `
@@ -448,6 +471,10 @@ function renderDetail(page, id) {
         destroyFigures();
         const cols = [...set].filter(c => infoOf(c) && !infoOf(c).laneable && infoOf(c).numeric);
         const lanes = [...set].filter(c => infoOf(c) && infoOf(c).laneable);
+        if (!cols.length && !lanes.length) {
+            $('figBox').innerHTML = `<div class="empty-plot"><b>Nothing in ${esc(sub.name)} changes in this time range.</b><br>Tick a channel below to plot it anyway.</div>`;
+            return;
+        }
         new Figure($('figBox'), { title: sub.name, cols, lanes, checks });
     };
     drawFig();
@@ -457,7 +484,8 @@ function renderDetail(page, id) {
         const consts = sub.cols.filter(c => reported(c) && infoOf(c).constant);
         const none = sub.cols.filter(c => !reported(c));
         const dups = sub.cols.filter(c => infoOf(c).hidden === 'duplicate');
-        $('chAside').textContent = `${chans.length} changing · ${consts.length} constant · ${none.length} not reported` + (dups.length ? ` · ${dups.length} duplicate` : '');
+        const flatN = chans.filter(c => !changesInScope(c)).length;
+        $('chAside').textContent = `${chans.length} changing${flatN ? ` (${flatN} flat in this range)` : ''} · ${consts.length} constant · ${none.length} not reported` + (dups.length ? ` · ${dups.length} duplicate` : '');
         $('chTable').innerHTML = `<thead><tr><th class="noprint"></th><th>Channel</th><th>Type</th><th class="n">Min</th><th class="n">Median</th><th class="n">Max</th>
             <th class="n">Whole log (5–95%)</th>${checks.level ? '<th>Checks</th>' : ''}</tr></thead><tbody>` +
             chans.map(c => {
@@ -467,10 +495,11 @@ function renderDetail(page, id) {
                     ? `<td colspan="4" class="muted">${esc(info.states.join(' / ').slice(0, 80))}</td>`
                     : `<td class="n">${fmt(st && st.min)}</td><td class="n">${fmt(st && st.med)}</td><td class="n">${fmt(st && st.max)}</td><td class="n">${all ? `${fmt(all.p05)} – ${fmt(all.p95)}` : ''}</td>`;
                 const cf = colFindings(c);
-                return `<tr><td class="noprint"><input type="checkbox" data-col="${esc(c)}" ${set.has(c) ? 'checked' : ''}></td><td>${esc(c)}</td><td class="muted">${esc(type)}${info.zeroIsMissing ? ' · 0 = no reading' : ''}</td>${nums}
+                return `<tr><td class="noprint"><input type="checkbox" data-col="${esc(c)}" ${set.has(c) ? 'checked' : ''}></td><td>${esc(c)}</td><td class="muted">${esc(type)}${info.zeroIsMissing ? ' · 0 = no reading' : ''}${changesInScope(c) ? '' : ' · no change in this range'}</td>${nums}
                     ${checks.level ? `<td>${cf.length ? stBadge(worstSev(cf.map(f => f.sev))) : stBadge('ok')}</td>` : ''}</tr>`;
             }).join('') + '</tbody>';
         $('chTable').querySelectorAll('input[type=checkbox]').forEach(cb => cb.onchange = () => {
+            subPlotted[id] = set;
             if (cb.checked) set.add(cb.dataset.col); else set.delete(cb.dataset.col);
             drawFig();
         });
@@ -549,7 +578,8 @@ function renderPlot(page) {
                 return `<div class="pgroup"><div class="pg-name">${esc(gr.name)}</div>${cs.map(c => {
                     const info = infoOf(c);
                     const tag = info.laneable ? (info.discrete ? 'state' : 'steps') : info.unit && info.unit.symbol ? info.unit.symbol : '';
-                    return `<label><input type="checkbox" data-col="${esc(c)}" ${plot.cols.includes(c) ? 'checked' : ''}><span>${esc(c)}</span><small>${esc(tag)}</small></label>`;
+                    const flat = !info.constant && !changesInScope(c);
+                    return `<label class="${flat ? 'flat' : ''}" ${flat ? 'title="No change in this time range"' : ''}><input type="checkbox" data-col="${esc(c)}" ${plot.cols.includes(c) ? 'checked' : ''}><span>${esc(c)}</span><small>${esc(tag)}${flat ? ' · flat' : ''}</small></label>`;
                 }).join('')}</div>`;
             }).join('')}</div>
             <label class="inline small"><input type="checkbox" id="pHidden" ${plot.showHidden ? 'checked' : ''}> Include constant and duplicate columns</label>`;
@@ -677,12 +707,13 @@ function renderReport(page) {
     const box = $('repFigs');
     let num = 0;
     const chans = allChannels().filter(c => varying(c) && !(D.gps && D.gps.masked.has(c)));
-    const byUnit = keys => chans.filter(c => !infoOf(c).laneable && infoOf(c).numeric && infoOf(c).unit && keys.includes(infoOf(c).unit.key));
+    const figChans = chans.filter(changesInScope);
+    const byUnit = keys => figChans.filter(c => !infoOf(c).laneable && infoOf(c).numeric && infoOf(c).unit && keys.includes(infoOf(c).unit.key));
     const temps = byUnit(['temp_c', 'temp_f', 'temp']).slice(0, 6);
     if (temps.length) new Figure(box, { title: `Figure ${++num}. Temperatures`, cols: temps, checks });
     const elec = [...byUnit(['v', 'mv']).slice(0, 3), ...byUnit(['a', 'ma']).slice(0, 3), ...byUnit(['w', 'mw']).slice(0, 2)];
     if (elec.length) new Figure(box, { title: `Figure ${++num}. Power and electrical`, cols: elec, checks });
-    const lanes = chans.filter(c => infoOf(c).laneable).slice(0, 10);
+    const lanes = figChans.filter(c => infoOf(c).laneable).slice(0, 10);
     if (lanes.length) new Figure(box, { title: `Figure ${++num}. States`, cols: [], lanes, checks });
     if (D.gps && D.gps.count) {
         const fig = document.createElement('figure');

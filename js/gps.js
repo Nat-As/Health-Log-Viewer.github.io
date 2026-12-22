@@ -182,8 +182,8 @@ function renderGpsPage(root) {
     slider.oninput = () => { stopGpsPlay(); setGpsCursor(sliderToV(+slider.value), 'slider'); };
     wireMenu('gpsExportBtn', 'gpsExportMenu', b => exportGps(b.dataset.fmt));
 
-    // State lanes under the map: the GPS source first, then other states that change
-    const lanes = [g.src, ...D.headers.filter(h => h !== g.src && infoOf(h).laneable && !infoOf(h).hidden)]
+    // State lanes under the map: the GPS source first, then other states that change in this range
+    const lanes = [g.src, ...D.headers.filter(h => h !== g.src && infoOf(h).laneable && !infoOf(h).hidden && changesInScope(h))]
         .filter(h => h && infoOf(h).laneable).slice(0, 14);
     gpsView.fig = new Figure(document.getElementById('gpsLanes'), {
         title: 'States along the track', cols: [], lanes, copyable: true,

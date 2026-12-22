@@ -9,6 +9,17 @@ change using [semantic versioning](https://semver.org/) and add an entry here:
 
 Each release is tagged in git as `vX.Y.Z`.
 
+## v2.2.0 (2026-12-22)
+Plots leave out channels that don't change in the selected time range.
+- Subsystem pages tick only channels that change in the range (e.g. a FanState that never switches
+  that day is unticked). The defaults follow the date filter until you tick or untick a channel
+  yourself; then your choice is kept. If nothing in a subsystem changes, the page says so instead
+  of drawing flat lines.
+- The channel table marks these "no change in this range" and counts them; the custom-plot picker
+  greys them out and tags them "flat".
+- GPS page state lanes and the report's figures only include channels that change in the range
+  (the GPS source lane is always shown).
+
 ## v2.1.1 (2026-12-22)
 - With All selected on a log that spans several days, the session strip is no longer drawn (it was
   hundreds of tiny blocks); a line says how many sessions and days there are and to pick a day.
