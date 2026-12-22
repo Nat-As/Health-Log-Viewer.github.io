@@ -9,6 +9,16 @@ change using [semantic versioning](https://semver.org/) and add an entry here:
 
 Each release is tagged in git as `vX.Y.Z`.
 
+## v1.5.0 (2026-12-22)
+- GPS map: the track is drawn over OpenStreetMap (Leaflet), with a marker per track segment and
+  dashed lines joining segments across gaps with no fix
+- Time slider with a dot at the unit's position at that time (interpolated between fixes), plus a
+  readout of time, fix, segment, coordinates, altitude and satellites
+- Play button sweeps the slider across the whole track in 5 seconds (gaps with no fix are skipped)
+- The map first frames all GPS points; after the user zooms or pans, that frame is kept until
+  **Reset Zoom** is clicked
+- Link to the source code on GitHub in the page header
+
 ## v1.4.1 (2026-12-21)
 - Restyle accents from blue-purple to black-to-red; page background is now light gray
   around the white content card

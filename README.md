@@ -20,3 +20,7 @@ MAJOR = breaking changes), add an entry to [CHANGELOG.md](CHANGELOG.md), and tag
   + **KML**: opens in Google Earth on satellite imagery, with a time slider to replay the path
   + **GPX**: the universal GPS track format (time-stamped, split into segments at logging gaps)
   + Optionally only the currently zoomed time range. Files are generated in the browser; nothing is uploaded
++ GPS map: the track is drawn on an [OpenStreetMap](https://www.openstreetmap.org/) map in the page
+  + A time slider moves a dot to where the unit was at that time; **Play** sweeps the whole track in 5 seconds
+  + The map starts framed on all GPS points; once you zoom or pan, it keeps your view until you click **Reset Zoom**
+  + The track stays in the browser; only the map tiles for the area in view are downloaded from OpenStreetMap
