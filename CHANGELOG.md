@@ -9,6 +9,19 @@ change using [semantic versioning](https://semver.org/) and add an entry here:
 
 Each release is tagged in git as `vX.Y.Z`.
 
+## v1.6.0 (2026-12-22)
+- Temperatures that read exactly 0 while all real readings are far from 0 (a sensor not reporting,
+  e.g. at startup) are treated as missing instead of plotted as 0 °C; a notice names the columns
+- Unitless whole-number columns named like a mode/state/status/fault/channel (e.g. a focusing mode
+  logged as 0/1/2) are shown as states; states are listed in a fixed numeric/alphabetical order
+- Unitless numeric columns no longer share one axis, and booleans/states get their own axis instead
+  of forcing every numeric series onto the left axis
+- Constant, empty and duplicate columns are hidden from the Y-axis list (a checkbox shows them)
+- Sessions table: start, end, duration, rows, GPS fix % and the range of the selected series per
+  power-on session; click a session to zoom the chart to it
+- "Settings that never change" table listing constant values, always-0, empty and duplicate columns
+- The GPS map explains that tiles can't load when the page is opened from a file on disk
+
 ## v1.5.0 (2026-12-22)
 - GPS map: the track is drawn over OpenStreetMap (Leaflet), with a marker per track segment and
   dashed lines joining segments across gaps with no fix

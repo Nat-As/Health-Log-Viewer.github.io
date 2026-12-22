@@ -20,6 +20,8 @@ MAJOR = breaking changes), add an entry to [CHANGELOG.md](CHANGELOG.md), and tag
   + **KML**: opens in Google Earth on satellite imagery, with a time slider to replay the path
   + **GPX**: the universal GPS track format (time-stamped, split into segments at logging gaps)
   + Optionally only the currently zoomed time range. Files are generated in the browser; nothing is uploaded
++ Cleans up common log quirks: temperatures that read exactly 0 while the sensor isn't reporting are treated as missing; mode/state columns logged as numbers are shown as states; constant, empty and duplicate columns are hidden from the column list
++ Sessions table (one row per power-on session; click to zoom) and a list of the settings that never change
 + GPS map: the track is drawn on an [OpenStreetMap](https://www.openstreetmap.org/) map in the page
   + A time slider moves a dot to where the unit was at that time; **Play** sweeps the whole track in 5 seconds
   + The map starts framed on all GPS points; once you zoom or pan, it keeps your view until you click **Reset Zoom**
