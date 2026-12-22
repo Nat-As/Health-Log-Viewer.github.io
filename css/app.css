@@ -202,6 +202,31 @@ h3.sec .aside { text-transform: none; letter-spacing: 0; font-weight: 400; font-
 .flagtxt { color: var(--red); font-weight: 600; }
 
 /* ---------- subsystem page ---------- */
+/* Health check */
+.hcounts { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.hsum { display: flex; gap: 6px; flex-wrap: wrap; margin: 10px 0 4px; }
+.hitem { border: 1px solid var(--line); border-left: 4px solid var(--ink-4); border-radius: 8px; margin-bottom: 8px; background: #fff; }
+.hitem.flag { border-left-color: var(--red); }
+.hitem.warn { border-left-color: var(--amber); }
+.hhead { display: flex; gap: 10px; align-items: baseline; width: 100%; border: 0; background: none; text-align: left; padding: 10px 12px; color: var(--ink); font-size: 14px; }
+.hhead:hover { background: var(--panel); }
+.hhead .hsub { font-weight: 600; font-size: 12px; color: var(--ink-3); white-space: nowrap; }
+.hhead .htext { flex: 1; }
+.hhead .go { color: var(--red); font-size: 12px; white-space: nowrap; }
+.hitem details { padding: 0 12px 8px 12px; }
+.hitem summary, .hsec summary, .hev summary { cursor: pointer; font-size: 12px; color: var(--ink-3); }
+.hparts { list-style: none; margin: 6px 0 0; padding: 0; max-height: 280px; overflow: auto; }
+.hparts li { font-size: 12px; }
+.hparts button { border: 0; background: none; padding: 3px 0; text-align: left; color: var(--ink-2); }
+.hparts button:hover { color: var(--red); text-decoration: underline; }
+details.hsec { margin-top: 14px; border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; }
+details.hsec > summary { font-weight: 600; font-size: 13px; color: var(--ink); }
+details.hev { margin: 6px 0 0 4px; }
+details.hev > summary { color: var(--ink); font-size: 13px; }
+.hnotes { margin: 8px 0 0 18px; font-size: 13px; color: var(--ink-2); }
+.hnotes li { margin-bottom: 4px; }
+.crumbs label.inline { margin-left: auto; }
+
 .crumbs { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; flex-wrap: wrap; }
 .crumbs h2 { font-size: 22px; }
 .crumbs .seg { margin-left: auto; }
@@ -310,6 +335,8 @@ details.consts p { margin-top: 8px; }
     .cards { grid-template-columns: repeat(3, 1fr); }
     details.consts { border: 0; padding: 0; }
     details.consts:not([open]) { display: none; }
+    .hitem details:not([open]), details.hsec:not([open]) { display: none; }
+    .hhead .go { display: none; }
     footer { border-top: 1px solid #000; }
     * { -webkit-print-color-adjust: exact; print-color-adjust: exact; box-shadow: none !important; }
 }

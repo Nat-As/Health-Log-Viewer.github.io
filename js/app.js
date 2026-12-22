@@ -26,10 +26,8 @@ async function openLog(file) {
         D.loadMs = performance.now() - t0;
         scope = null;
         scopeHistory = [];
-        checkLevel = 'off';
-        baselineExtra = {};
-        baselineFiles = [];
-        fenceCache = new Map();
+        healthMarks = false;
+        healthFilter = 'all';
         Object.keys(subPlotted).forEach(k => delete subPlotted[k]);
         plot.cols = [];
         plot.xCol = plot.yCol = null;
@@ -112,37 +110,6 @@ function addPowerLog(file) {
 }
 
 // ---------------------------------------------------------------------
-// Older logs as the long-term baseline for checks
-// ---------------------------------------------------------------------
-async function addBaselineLogs(files) {
-    for (const f of files) {
-        try {
-            const other = await parseLog(f);
-            let used = 0;
-            D.headers.forEach(h => {
-                const info = D.info[h], o = other.info[h];
-                if (!info.numeric || !o || !o.numeric) return;
-                let arr = o.store.arr;
-                if (info.zeroIsMissing) arr = arr.filter(x => x !== 0);
-                const prev = baselineExtra[h];
-                const merged = new Float32Array((prev ? prev.length : 0) + arr.length);
-                if (prev) merged.set(prev);
-                merged.set(arr, prev ? prev.length : 0);
-                baselineExtra[h] = merged;
-                used++;
-            });
-            baselineFiles.push({ name: f.name, rows: other.n, cols: used });
-        } catch (e) {
-            toast(`Could not read ${f.name}: ${e.message || e}`);
-        }
-    }
-    fenceCache = new Map();
-    recompute();
-    route();
-    toast(`Checks now compare with ${baselineFiles.length} older log${baselineFiles.length === 1 ? '' : 's'}. Pick a check level on the overview.`);
-}
-
-// ---------------------------------------------------------------------
 // CSV of the current time range: the original lines, re-read from the file so nothing changes
 // ---------------------------------------------------------------------
 function downloadRangeCsv() {
@@ -201,12 +168,10 @@ document.addEventListener('click', () => document.querySelectorAll('.menu-list')
 // ---------------------------------------------------------------------
 $('fileInput').onchange = e => { openLog(e.target.files[0]); e.target.value = ''; };
 $('tbOpen').onclick = () => $('fileInput').click();
-$('baselineInput').onchange = e => { const f = [...e.target.files]; e.target.value = ''; if (f.length) addBaselineLogs(f); };
 $('bkInput').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) addPowerLog(f); };
 
 wireMenu('tbMenuBtn', 'tbMenu', b => {
     const act = b.dataset.act;
-    if (act === 'baseline') $('baselineInput').click();
     if (act === 'bk') $('bkInput').click();
     if (act === 'csv') downloadRangeCsv();
     if (act === 'kml' || act === 'gpx') { if (D.gps) exportGps(act); else toast('This log has no GPS columns.'); }

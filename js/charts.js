@@ -5,7 +5,9 @@
 // axis, one panel per unit, plus state lanes underneath. Every figure can be copied to the
 // clipboard or downloaded as a PNG with its title, legend, caption and the app version on it, so it
 // can be pasted straight into an email or a document. Series differ by dash pattern and marker as
-// well as colour, so printouts stay readable in black and white. Red is reserved for flags.
+// well as colour, so printouts stay readable in black and white. Red is reserved for problems and
+// known tolerances (dashed limit lines); health findings are shaded bands once the user has opened
+// the Health tab.
 // =====================================================================
 
 const SERIES = [
@@ -189,6 +191,23 @@ const overlays = {
             g.fillStyle = 'rgba(17,17,17,0.07)';
             g.fillRect(a.left, y0, a.right - a.left, y1 - y0);
         }
+        if (c.$marks) {
+            g.font = '600 10px -apple-system, "Segoe UI", Roboto, sans-serif';
+            g.textAlign = 'center';
+            let lastN = null, lastX = -Infinity;
+            c.$marks.forEach(m => {
+                if (!(m.v1 >= x.min && m.v0 <= x.max)) return;
+                const x0 = Math.max(a.left, x.getPixelForValue(m.v0)), x1 = Math.min(a.right, x.getPixelForValue(m.v1));
+                g.fillStyle = m.tier === 'problem' ? 'rgba(185,28,28,0.13)' : 'rgba(180,83,9,0.12)';
+                g.fillRect(x0, a.top, Math.max(2, x1 - x0), a.bottom - a.top);
+                if (m.n !== lastN || x0 - lastX > 24) {
+                    g.fillStyle = m.tier === 'problem' ? RED : '#B45309';
+                    g.fillText(String(m.n), Math.max(a.left + 6, Math.min(a.right - 6, (x0 + x1) / 2)), a.bottom - 4);
+                    lastN = m.n;
+                    lastX = x0;
+                }
+            });
+        }
         if (c.$timeAxis) {
             const segs = D.tl.segments;
             g.setLineDash([3, 3]);
@@ -215,7 +234,26 @@ const overlays = {
         g.restore();
     },
     afterDatasetsDraw(c) {
-        const { ctx: g, chartArea: a, scales: { x } } = c;
+        const { ctx: g, chartArea: a, scales: { x, y } } = c;
+        if (c.$limits && a && y) {
+            g.save();
+            g.strokeStyle = RED;
+            g.fillStyle = RED;
+            g.lineWidth = 1.2;
+            g.setLineDash([6, 4]);
+            g.font = '10px -apple-system, "Segoe UI", Roboto, sans-serif';
+            g.textAlign = 'right';
+            c.$limits.forEach(l => [l.lo, l.hi].forEach(v => {
+                if (v < y.min || v > y.max) return;
+                const py = y.getPixelForValue(v);
+                g.beginPath();
+                g.moveTo(a.left, py);
+                g.lineTo(a.right, py);
+                g.stroke();
+                g.fillText(`${l.col} ${v > l.lo ? 'max' : 'min'} ${fmt(v)} °C`, a.right - 4, py - 3);
+            }));
+            g.restore();
+        }
         if (c.$cursor == null || !a || !x) return;
         const px = x.getPixelForValue(c.$cursor);
         if (px < a.left || px > a.right) return;
@@ -252,7 +290,7 @@ function laneFill(spec, k) {
 // Figure
 // ---------------------------------------------------------------------
 class Figure {
-    // opts: { title, subtitle?, cols, lanes?, mode: 'time'|'xy', xCol?, yCol?, checks?, caption?,
+    // opts: { title, subtitle?, cols, lanes?, mode: 'time'|'xy', xCol?, yCol?, caption?,
     //         copyable (default true), onCursor?(v), compact? }
     constructor(parent, opts) {
         this.opts = opts;
@@ -327,10 +365,13 @@ class Figure {
             groups.get(k).cols.push(c);
         });
         const W = this.width();
-        const checks = o.checks;
         let slot = 0, samples = 0;
         const groupList = [...groups.values()];
-        const showBand = !!(scope || baselineFiles.length);
+        const showBand = !!scope;
+        const limits = D.limits || (D.limits = knownLimits());
+        const fm = figureMarks([...cols, ...lanes]);
+        this.markItems = fm ? fm.items : [];
+        this.limitsShown = [];
         groupList.forEach((g, gi) => {
             const div = document.createElement('div');
             div.className = 'panel' + (o.compact || groupList.length > 2 ? ' short' : '');
@@ -353,17 +394,6 @@ class Figure {
                     pointStyle: s.point, pointBorderWidth: 1.2, pointBackgroundColor: '#fff',
                     pointRadius: ctx => (ctx.dataIndex % step === Math.floor(step / 2) ? 3.2 : 0), pointHoverRadius: 4
                 });
-                const outl = checks && checks.byCol[c] && checks.byCol[c].outliers;
-                if (outl && outl.length) {
-                    const v = values(c), xv = D.tl.virtual;
-                    datasets.push({
-                        label: c + ' (outlier)', type: 'scatter', parsing: false, $outlier: true,
-                        data: outl.filter(i => i >= i0 && i <= i1).map(i => ({ x: xv[i], y: v[i] })),
-                        pointRadius: 5, pointBorderWidth: 1.8, pointBorderColor: RED,
-                        pointBackgroundColor: 'rgba(0,0,0,0)', pointStyle: 'circle'
-                    });
-                    this.hasOutliers = true;
-                }
             });
             const title = g.unit ? unitLabel(g.unit) : g.cols[0];
             const chart = new Chart(cv, {
@@ -378,10 +408,7 @@ class Figure {
                         tooltip: {
                             callbacks: {
                                 title: items => items.length ? fmtDateTime(toReal(items[0].parsed.x)) : '',
-                                label: it => {
-                                    const name = it.dataset.label.replace(/ \(outlier\)$/, '');
-                                    return `${it.dataset.label}: ${fmt(it.parsed.y)}${sym(name)}`;
-                                }
+                                label: it => `${it.dataset.label}: ${fmt(it.parsed.y)}${sym(it.dataset.label)}`
                             }
                         }
                     },
@@ -405,6 +432,9 @@ class Figure {
             });
             chart.$timeAxis = true;
             chart.$gapLabels = gi === 0;
+            const lims = limits.filter(l => g.cols.includes(l.col));
+            if (lims.length) { chart.$limits = lims; lims.forEach(l => { if (!this.limitsShown.includes(l)) this.limitsShown.push(l); }); }
+            if (fm && fm.bands.length) chart.$marks = fm.bands;
             if (g.cols.length === 1 && showBand && !D.ext[g.cols[0]]) {
                 const st = columnStats(g.cols[0], 0, D.n - 1);
                 if (st && st.p95 > st.p05) { chart.$band = [st.p05, st.p95]; this.hasBand = true; }
@@ -424,11 +454,14 @@ class Figure {
         const units = [...new Set(groupList.map(g => g.unit ? unitLabel(g.unit) : null).filter(Boolean))];
         const n = Math.max(0, i1 - i0 + 1);
         this.subtitle = [units.join(', '), scopeText(), `${n.toLocaleString()} samples`].filter(Boolean).join(' · ');
-        const zeroCols = cols.filter(c => infoOf(c).zeroIsMissing);
-        if (zeroCols.length) this.captions.push(`Readings of exactly 0 in ${zeroCols.join(', ')} are treated as "no reading" (sensor not reporting).`);
+        const gapCols = [...cols, ...lanes].filter(c => infoOf(c).maskWhy && infoOf(c).maskWhy.length);
+        if (gapCols.length) this.captions.push(`Gaps where a channel isn't reporting (${[...new Set(gapCols.flatMap(c => infoOf(c).maskWhy))].join('; ')}).`);
+        const counters = cols.filter(c => infoOf(c).counter);
+        if (counters.length) this.captions.push(`${counters.join(', ')} drawn without brief one-sample glitches.`);
         if (D.tl.segments.length > 1) this.captions.push(`Idle time between sessions is collapsed (${groupList.length ? 'dashed lines' : 'white gaps'}).`);
-        if (this.hasOutliers && checks && checks.level) this.captions.push(`Red rings: outliers (${checks.level.label} checks; ${levelDescription(checks.level).replace(/^[^:]*: /, '')})`);
-        if (this.hasBand) this.captions.push('Shaded band: the whole log\'s typical range (5th–95th percentile).');
+        if (this.limitsShown.length) this.captions.push(`Red dashed lines: known tolerance (${this.limitsShown.map(l => `${l.col} ${l.label}`).join('; ')}), drawn when inside the axis range.`);
+        if (this.hasBand) this.captions.push('Grey band: the whole log\'s typical range (5th–95th percentile).');
+        if (this.markItems.length) this.captions.push('Health findings (shaded): ' + this.markItems.slice(0, 5).map(m => `${m.n}. ${m.text}`).join(' ') + (this.markItems.length > 5 ? ` …and ${this.markItems.length - 5} more on the Health tab.` : ''));
     }
 
     // ----- X–Y scatter -----
@@ -649,7 +682,8 @@ class Figure {
     // ----- legend -----
     renderLegend() {
         const items = this.legend.map(l => `<span>${legendSwatch(l)}${esc(l.label)}</span>`);
-        if (this.hasOutliers) items.push(`<span><svg viewBox="0 0 26 10"><circle cx="13" cy="5" r="3.6" fill="none" stroke="${RED}" stroke-width="1.6"/></svg>Outlier</span>`);
+        if (this.limitsShown && this.limitsShown.length) items.push(`<span><svg viewBox="0 0 26 10"><line x1="0" y1="5" x2="26" y2="5" stroke="${RED}" stroke-width="1.4" stroke-dasharray="5 3"/></svg>Known tolerance</span>`);
+        if (this.markItems && this.markItems.length) items.push('<span><svg viewBox="0 0 26 10"><rect width="26" height="10" fill="rgba(185,28,28,.18)"/></svg>Health finding</span>');
         if (this.hasBand) items.push('<span><svg viewBox="0 0 26 10"><rect width="26" height="10" fill="rgba(17,17,17,.12)"/></svg>Whole-log typical range</span>');
         this.el.querySelector('.fig-legend').innerHTML = items.join('');
         this.el.querySelector('.fig-legend').style.display = items.length ? '' : 'none';
@@ -678,7 +712,9 @@ class Figure {
         // legend rows
         measure.font = `12px ${font}`;
         const legendItems = this.legend.map(l => ({ ...l, w: 34 + measure.measureText(l.label).width + 18 }));
-        if (this.hasOutliers) legendItems.push({ label: 'Outlier', ring: true, w: 34 + measure.measureText('Outlier').width + 18 });
+        const extra = (label, kind) => legendItems.push({ label, [kind]: true, w: 34 + measure.measureText(label).width + 18 });
+        if (this.limitsShown && this.limitsShown.length) extra('Known tolerance', 'limit');
+        if (this.markItems && this.markItems.length) extra('Health finding', 'mark');
         if (this.hasBand) legendItems.push({ label: 'Whole-log typical range', band: true, w: 34 + measure.measureText('Whole-log typical range').width + 18 });
         const legendRows = [];
         let row = [], rw = 0;
@@ -713,9 +749,11 @@ class Figure {
         legendRows.forEach(r => {
             let x = pad;
             r.forEach(it => {
-                if (it.ring) {
-                    g.strokeStyle = RED; g.lineWidth = 1.6; g.setLineDash([]);
-                    g.beginPath(); g.arc(x + 13, y + 7, 4, 0, Math.PI * 2); g.stroke();
+                if (it.limit) {
+                    g.strokeStyle = RED; g.lineWidth = 1.4; g.setLineDash([5, 3]);
+                    g.beginPath(); g.moveTo(x, y + 7); g.lineTo(x + 26, y + 7); g.stroke(); g.setLineDash([]);
+                } else if (it.mark) {
+                    g.fillStyle = 'rgba(185,28,28,.18)'; g.fillRect(x, y + 2, 26, 10);
                 } else if (it.band) {
                     g.fillStyle = 'rgba(17,17,17,.12)'; g.fillRect(x, y + 2, 26, 10);
                 } else {

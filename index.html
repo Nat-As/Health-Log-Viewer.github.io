@@ -12,7 +12,7 @@
                  Also set the same ?v= on the css/js links below, so browsers never mix cached old files
                  with a new page.
         Layout:  index.html (markup), css/app.css, js/data.js (parsing, types, sessions, GPS),
-                 js/checks.js (optional checks), js/charts.js (figures, export), js/gps.js (map),
+                 js/checks.js (health check), js/charts.js (figures, export), js/gps.js (map),
                  js/views.js (pages, router), js/app.js (loading, menus). Plain scripts, no build step,
                  so the page also works when opened from a file on disk.
         Everything runs in the browser: logs are never uploaded. Only OpenStreetMap map tiles are fetched.
@@ -21,7 +21,7 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/3.9.1/chart.min.js"></script>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
     <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
-    <link rel="stylesheet" href="css/app.css?v=2.2.0">
+    <link rel="stylesheet" href="css/app.css?v=3.0.0">
 </head>
 <body>
     <header class="topbar">
@@ -30,6 +30,7 @@
             <a href="#/overview" data-tab="overview">Overview</a>
             <a href="#/plot" data-tab="plot">Custom plot</a>
             <a href="#/gps" data-tab="gps" id="tabGps">GPS</a>
+            <a href="#/health" data-tab="health">Health</a>
             <a href="#/report" data-tab="report">Report</a>
         </nav>
         <div class="file" id="tbFile"></div>
@@ -38,7 +39,6 @@
         <div class="menu">
             <button class="tb-btn" id="tbMenuBtn" aria-haspopup="true">More ▾</button>
             <div class="menu-list hidden" id="tbMenu">
-                <button data-act="baseline">Compare with older logs…<small>Use older logs as the long-term baseline for checks</small></button>
                 <button data-act="bk">Add BK Precision power log…<small>Bench supply voltage, current and power, on the same time axis</small></button>
                 <hr>
                 <button data-act="csv">Download CSV of this time range<small>The original rows, unchanged</small></button>
@@ -68,7 +68,7 @@
     </main>
 
     <footer>
-        <p id="appVersion">v2.2.0</p>
+        <p id="appVersion">v3.0.0</p>
         <a href="https://github.com/Nat-As/Health-Log-Viewer.github.io" target="_blank" rel="noopener">Source code on Github</a>
         <span class="privacy">Logs stay in your browser · only map tiles are fetched, from OpenStreetMap</span>
     </footer>
@@ -76,14 +76,13 @@
     <div class="loading hidden" id="loading">
         <div class="load-box"><div id="loadLabel"></div><div class="load-track"><div id="loadBar"></div></div></div>
     </div>
-    <input type="file" id="baselineInput" accept=".csv,.txt" multiple hidden>
     <input type="file" id="bkInput" accept=".csv,.txt" hidden>
 
-    <script src="js/data.js?v=2.2.0"></script>
-    <script src="js/checks.js?v=2.2.0"></script>
-    <script src="js/charts.js?v=2.2.0"></script>
-    <script src="js/gps.js?v=2.2.0"></script>
-    <script src="js/views.js?v=2.2.0"></script>
-    <script src="js/app.js?v=2.2.0"></script>
+    <script src="js/data.js?v=3.0.0"></script>
+    <script src="js/checks.js?v=3.0.0"></script>
+    <script src="js/charts.js?v=3.0.0"></script>
+    <script src="js/gps.js?v=3.0.0"></script>
+    <script src="js/views.js?v=3.0.0"></script>
+    <script src="js/app.js?v=3.0.0"></script>
 </body>
 </html>

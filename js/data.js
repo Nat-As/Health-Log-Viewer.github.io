@@ -3,7 +3,8 @@
 //
 // Parses a health-log CSV in chunks straight into typed columns (no per-row objects, so logs with
 // hundreds of thousands of rows fit in memory), detects each column's type and unit, splits the log
-// into power-on sessions, finds GPS fixes and groups columns into subsystems.
+// into power-on sessions, finds GPS fixes, groups columns into subsystems and works out the
+// operating context (which readings mean "not reporting" rather than a value).
 // =====================================================================
 
 const MAX_STATES = 16;            // Max distinct values for a column to be treated as a state/enum
@@ -259,7 +260,8 @@ function parseLog(file, onProgress) {
 function finishColumn(name, st) {
     const info = {
         name, kind: 'text', unit: null, states: null, store: st,
-        constant: false, constValue: null, distinct: 0, zeroIsMissing: false, hidden: null, duplicateOf: null
+        constant: false, constValue: null, distinct: 0, hidden: null, duplicateOf: null,
+        maskRows: null, maskWhy: [], counter: false
     };
     if (st.type === 'time') {
         info.kind = st.count ? 'datetime' : 'empty';
@@ -294,10 +296,6 @@ function finishColumn(name, st) {
             } else {
                 info.kind = st.isInt ? 'integer' : 'number';
                 info.unit = unit;
-                // A temperature that reads exactly 0 while its real readings are all far from 0 is a
-                // sensor that isn't reporting (e.g. at startup), not a reading of 0 degrees
-                info.zeroIsMissing = !!(unit && TEMP_KEYS.has(unit.key) && st.zeros > 0 &&
-                                        st.zeros < st.count && st.minAbsNZ >= 5);
             }
             if (st.uniq.size === 1) {
                 info.constant = true;
@@ -387,17 +385,21 @@ function buildLog(file, headers, plan, stores, n) {
     markHidden(log);
     log.gps = detectGps(log);
     log.subs = assignSubsystems(log);
+    log.ctx = buildContext(log);
     return log;
 }
 
 // Plottable value per row (NaN = missing): numbers as-is, booleans 0/1, states their index.
-// Temperatures that read 0 while not reporting and rows without a GPS fix are missing.
+// Rows where the channel isn't reporting (see buildContext) and rows without a GPS fix are missing.
+// Counters are drawn without their brief glitches: each point is the lowest value from there to the
+// end of its session, so a one-sample rise that falls back doesn't show.
 function values(col) {
     const log = D;
     if (log.cache.has(col)) return log.cache.get(col);
     if (log.ext[col]) return log.ext[col].y;
     const info = log.info[col], st = info.store;
     let out;
+    const mr = info.maskRows, gpsMasked = !!(log.gps && log.gps.masked.has(col));
     if (st.type === 'dict') {
         out = new Float32Array(log.n).fill(NaN);
         if (info.codeToState) {
@@ -409,11 +411,20 @@ function values(col) {
         const a = st.arr, map = info.valueToState;
         for (let i = 0; i < log.n; i++) { const k = map.get(a[i]); if (k !== undefined) out[i] = k; }
     } else {
-        const masked = info.zeroIsMissing || (log.gps && log.gps.masked.has(col));
-        if (!masked) return st.arr;   // no copy needed
+        if (!mr && !gpsMasked && !info.counter) return st.arr;   // no copy needed
         out = st.arr.slice();
-        if (info.zeroIsMissing) for (let i = 0; i < log.n; i++) if (out[i] === 0) out[i] = NaN;
-        if (log.gps && log.gps.masked.has(col)) for (let i = 0; i < log.n; i++) if (!log.gps.valid[i]) out[i] = NaN;
+        if (gpsMasked) for (let i = 0; i < log.n; i++) if (!log.gps.valid[i]) out[i] = NaN;
+    }
+    if (mr) for (let i = 0; i < log.n; i++) if (mr[i]) out[i] = NaN;
+    if (info.counter) {
+        const segOf = log.tl.segOf;
+        let pk = -2, mn = Infinity;
+        for (let i = log.n - 1; i >= 0; i--) {
+            if (segOf[i] !== pk) { pk = segOf[i]; mn = Infinity; }
+            const x = out[i];
+            if (x !== x) continue;
+            if (x < mn) mn = x; else out[i] = mn;
+        }
     }
     log.cache.set(col, out);
     return out;
@@ -431,8 +442,11 @@ function cellText(col, i) {
 // Sessions and the collapsed time axis
 //
 // A session is a run of rows with no idle gap longer than max(10 × the median sample interval,
-// 30 s), or a backwards clock jump. On the time axis each session keeps its real length and the
-// idle time between sessions shrinks to a small fixed gap ("virtual" time).
+// 30 s), or a backwards clock jump. A small backwards step (at most max(5 s, one sample interval))
+// is a clock correction, not a restart: the session continues and later rows are shifted so the
+// axis keeps going forwards (tl.adj holds the shifted times; tl.clock lists every step back).
+// On the time axis each session keeps its real length and the idle time between sessions shrinks
+// to a small fixed gap ("virtual" time).
 // ---------------------------------------------------------------------
 function medianPositiveDiff(times) {
     const d = [];
@@ -451,21 +465,31 @@ function medianPositiveDiff(times) {
 
 function buildTimeline(times) {
     const n = times.length, medianDt = medianPositiveDiff(times);
-    const threshold = Math.max(10 * medianDt, 30000);
-    const segments = [], segOf = new Int32Array(n).fill(-1);
-    let cur = null, prev = NaN;
+    const threshold = Math.max(10 * medianDt, 30000), jitter = Math.max(5000, medianDt);
+    const segments = [], segOf = new Int32Array(n).fill(-1), adj = new Float64Array(n).fill(NaN), clock = [];
+    let cur = null, prev = NaN, prevAdj = NaN, shift = 0;
     for (let i = 0; i < n; i++) {
         const t = times[i];
         if (!isFinite(t)) continue;
         const dt = t - prev;
-        if (!cur || dt > threshold || dt < 0) {
+        if (cur && dt < 0 && -dt <= jitter) {
+            // clock correction: keep the session going, one sample interval after the previous row
+            clock.push({ i, dt, merged: true });
+            shift = prevAdj + medianDt - t;
+        } else if (!cur || dt > threshold || dt < 0) {
+            if (cur && dt < 0) clock.push({ i, dt, merged: false });
+            shift = 0;
             cur = { start: t, end: t, i0: i, i1: i, rows: 0 };
             segments.push(cur);
-        } else if (t > cur.end) cur.end = t;
+        }
+        const a = t + shift;
+        adj[i] = a;
+        if (a > cur.end) cur.end = a;
         cur.i1 = i;
         cur.rows++;
         segOf[i] = segments.length - 1;
         prev = t;
+        prevAdj = a;
     }
     if (!segments.length) return null;
     let active = 0;
@@ -485,12 +509,12 @@ function buildTimeline(times) {
     for (let i = 0; i < n; i++) {
         if (segOf[i] >= 0) {
             const s = segments[segOf[i]];
-            virtual[i] = s.vStart + (times[i] - s.start);
+            virtual[i] = s.vStart + (adj[i] - s.start);
             last = virtual[i];
         }
         search[i] = last;
     }
-    return { segments, segOf, virtual, search, medianDt, threshold, gapW,
+    return { segments, segOf, virtual, search, medianDt, threshold, gapW, adj, clock,
              vMin: segments[0].vStart, vMax: segments[segments.length - 1].vEnd };
 }
 
@@ -568,10 +592,10 @@ function scopeRows(sc) {
     return { i0, i1, vMin, vMax };
 }
 
-// Real time since the start of the row's session (for ignoring warm-up)
+// Time since the start of the row's session
 function sinceSessionStart(i) {
     const k = D.tl.segOf[i];
-    return k < 0 ? NaN : D.times[i] - D.tl.segments[k].start;
+    return k < 0 ? NaN : D.tl.virtual[i] - D.tl.segments[k].vStart;
 }
 
 // ---------------------------------------------------------------------
@@ -617,6 +641,127 @@ function assignSubsystems(log) {
         subs.find(s => s.re.test(h)).cols.push(h);
     });
     return subs.filter(s => s.cols.length);
+}
+
+// ---------------------------------------------------------------------
+// Operating context: which readings mean "not reporting" rather than a value
+//
+// A value is never dropped just because of what it is (0 °C can be a real reading). Instead:
+//  - board offline: rows where a large group of normally non-zero channels all read exactly 0 at
+//    once. Those channels, and the states of the same subsystems, have no data in those rows.
+//  - switched off: a measurement whose zeros coincide with another channel being 0 (for example a
+//    rangefinder temperature while the rangefinder supply is 0 V) has no data in those rows.
+//  - not reporting: a temperature that reads exactly 0 for a whole session while it reports in
+//    other sessions has no data in that session.
+// Counters (values that only ever go up) are marked so they're drawn as their running maximum.
+// ---------------------------------------------------------------------
+function buildContext(log) {
+    const n = log.n, segs = log.tl.segments, segOf = log.tl.segOf;
+    const ctx = { boardOff: new Uint8Array(n), boardRows: 0, boardGroup: [], gates: {} };
+    const usable = h => h !== log.timeCol && !log.info[h].constant && !log.info[h].hidden;
+    const num = log.headers.filter(h => usable(h) && log.info[h].numeric);
+    const addMask = (h, rows, why) => {
+        const info = log.info[h];
+        if (!info.maskRows) info.maskRows = new Uint8Array(n);
+        let any = 0;
+        for (let i = 0; i < n; i++) if (rows(i)) { info.maskRows[i] = 1; any++; }
+        if (any && !info.maskWhy.includes(why)) info.maskWhy.push(why);
+    };
+
+    // 1. Board offline
+    const zeroFrac = h => { const a = log.info[h].store.arr; let z = 0, c = 0; for (let i = 0; i < n; i++) { const x = a[i]; if (x === x) { c++; if (x === 0) z++; } } return c ? z / c : 1; };
+    const cand = num.filter(h => zeroFrac(h) < 0.5);
+    if (cand.length >= 10) {
+        const zc = new Uint16Array(n);
+        cand.forEach(h => { const a = log.info[h].store.arr; for (let i = 0; i < n; i++) if (a[i] === 0) zc[i]++; });
+        const need = Math.max(10, Math.ceil(cand.length / 2));
+        let rows = 0;
+        for (let i = 0; i < n; i++) if (zc[i] >= need) { ctx.boardOff[i] = 1; rows++; }
+        const group = rows >= 2 ? cand.filter(h => { const a = log.info[h].store.arr; let z = 0; for (let i = 0; i < n; i++) if (ctx.boardOff[i] && a[i] === 0) z++; return z >= 0.95 * rows; }) : [];
+        if (group.length >= 10) {
+            ctx.boardRows = rows;
+            ctx.boardGroup = group;
+            const off = i => ctx.boardOff[i];
+            group.forEach(h => addMask(h, off, 'board not reporting'));
+            const subsHit = log.subs.filter(s => s.id !== 'gps' && s.cols.some(c => group.includes(c)));
+            subsHit.forEach(s => s.cols.filter(c => usable(c) && log.info[c].discrete).forEach(c => addMask(c, off, 'board not reporting')));
+        } else ctx.boardOff.fill(0);
+    }
+    const on = i => !ctx.boardOff[i];
+
+    // 2. Switched off: zeros that coincide with another channel being 0 (or False)
+    const zeroSet = h => {
+        const info = log.info[h], a = info.store.arr, z = new Uint8Array(n);
+        if (info.store.type === 'dict') {
+            if (info.kind !== 'boolean') return null;
+            const map = info.codeToState;
+            for (let i = 0; i < n; i++) if (map[a[i]] === 0) z[i] = 1;
+        } else for (let i = 0; i < n; i++) if (a[i] === 0) z[i] = 1;
+        return z;
+    };
+    // Gates are switches and settings (on/off states, or numbers with a few values such as 0 V / 5 V)
+    // in the same subsystem
+    const subOf = new Map();
+    log.subs.forEach(s => s.cols.forEach(c => subOf.set(c, s.id)));
+    const gateCands = log.headers.filter(h => usable(h) && log.info[h].laneable && (log.info[h].numeric || log.info[h].kind === 'boolean'))
+        .map(h => ({ h, z: zeroSet(h) })).filter(g => g.z);
+    num.filter(h => log.info[h].unit && !log.info[h].laneable).forEach(h => {
+        const zx = { h, z: zeroSet(h) };
+        let nx = 0;
+        for (let i = 0; i < n; i++) if (zx.z[i] && on(i)) nx++;
+        if (nx < 20) return;
+        let best = null, bestJ = 0.95;
+        gateCands.forEach(g => {
+            if (g.h === h || subOf.get(g.h) !== subOf.get(h)) return;
+            let both = 0, either = 0;
+            for (let i = 0; i < n; i++) { if (!on(i)) continue; const a = zx.z[i], b = g.z[i]; if (a || b) { either++; if (a && b) both++; } }
+            const j = either ? both / either : 0;
+            if (j >= bestJ) { bestJ = j; best = g; }
+        });
+        if (!best) return;
+        ctx.gates[h] = best.h;
+        if (TEMP_KEYS.has(log.info[h].unit.key)) addMask(h, i => zx.z[i] && best.z[i] && on(i), `0 while ${best.h} is ${log.info[best.h].kind === 'boolean' ? 'False' : '0'}`);
+    });
+
+    // 3. Temperatures not reporting for a whole session, or not yet reporting at the start of one
+    //    (a run of exact zeros before the first real reading of the session)
+    num.filter(h => log.info[h].unit && TEMP_KEYS.has(log.info[h].unit.key)).forEach(h => {
+        const a = log.info[h].store.arr, mr = log.info[h].maskRows;
+        const hide = new Uint8Array(n);
+        let dead = 0, lead = 0;
+        segs.forEach(s => {
+            let c = 0, z = 0, first = -1;
+            for (let i = s.i0; i <= s.i1; i++) {
+                if ((mr && mr[i]) || a[i] !== a[i]) continue;
+                c++;
+                if (a[i] === 0) z++; else if (first < 0) first = i;
+            }
+            if (c >= 2 && z === c) { for (let i = s.i0; i <= s.i1; i++) if (a[i] === 0) hide[i] = 1; dead++; }
+            else if (first > s.i0) for (let i = s.i0; i < first; i++) if (a[i] === 0) { hide[i] = 1; lead++; }
+        });
+        if (dead || lead) addMask(h, i => hide[i], dead ? 'not reporting in some sessions' : 'not reporting yet at the start of a session');
+    });
+
+    // 4. Counters: values that only go up within a session. A rise that falls back within two
+    //    samples is a read glitch (a value shown before it was saved); a counter has (almost) no
+    //    other drops.
+    num.filter(h => log.info[h].distinct === Infinity).forEach(h => {
+        const a = log.info[h].store.arr, mr = log.info[h].maskRows;
+        let up = 0, lasting = 0, pk = -1;
+        let p1 = NaN, p2 = NaN, p3 = NaN, p4 = NaN;   // the last four valid values in this session, newest first
+        for (let i = 0; i < n; i++) {
+            const x = a[i];
+            if (x !== x || (mr && mr[i])) continue;
+            if (segOf[i] !== pk) { pk = segOf[i]; p1 = p2 = p3 = p4 = NaN; }
+            if (p1 === p1) {
+                if (x > p1) up++;
+                else if (x < p1 && !(p2 <= x || p3 <= x || p4 <= x)) lasting++;
+            }
+            p4 = p3; p3 = p2; p2 = p1; p1 = x;
+        }
+        if (up >= 20 && lasting <= Math.max(1, 0.02 * up)) log.info[h].counter = true;
+    });
+    return ctx;
 }
 
 // ---------------------------------------------------------------------
@@ -687,8 +832,21 @@ function displayValue(col, x) {
 const pad2 = n => String(n).padStart(2, '0');
 const hm = t => { const d = new Date(t); return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`; };
 const hms = t => { const d = new Date(t); return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`; };
-const fmtDay = t => new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
-const fmtDayShort = t => new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+// Day labels are cached per calendar day (toLocaleDateString is slow and is called for every label)
+const dayLabelCache = new Map();
+function dayLabel(t, long) {
+    const d = new Date(t);
+    if (isNaN(d)) return '';
+    const key = (d.getFullYear() * 400 + d.getMonth() * 32 + d.getDate()) * 2 + (long ? 1 : 0);
+    let s = dayLabelCache.get(key);
+    if (s === undefined) {
+        s = d.toLocaleDateString(undefined, long ? { month: 'short', day: 'numeric', year: 'numeric' } : { month: 'short', day: 'numeric' });
+        dayLabelCache.set(key, s);
+    }
+    return s;
+}
+const fmtDay = t => dayLabel(t, true);
+const fmtDayShort = t => dayLabel(t, false);
 const fmtDateTime = t => isFinite(t) ? `${fmtDay(t)} ${hms(t)}` : '';
 
 function formatDuration(ms) {

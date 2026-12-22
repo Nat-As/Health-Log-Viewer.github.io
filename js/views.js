@@ -1,17 +1,19 @@
 // =====================================================================
 // Health Log Viewer: views
 //
-//   #/overview   what's in the log: summary, optional checks, subsystem cards, GPS preview, sessions
+//   #/overview   what's in the log: summary, subsystem cards, GPS preview, sessions
 //   #/s/<id>     one subsystem: its channels as a figure, a channel table and its constant settings
 //   #/plot       custom plot: any channels together on one time axis (or one against another)
 //   #/gps        map with time slider, Play and state lanes
+//   #/health     health check (only run when the user opens it): problems, potential issues, events
 //   #/report     a printable one-page report whose figures copy straight into email or documents
 // One date filter ("scope") drives every view.
 // =====================================================================
 
 let scope = null;                  // { min, max } on the virtual time axis, or null for everything
 let scopeHistory = [];
-let checks = null;                 // runChecks() result for the current scope
+let hsCache = null;                // health results for the current scope (once the user has opened Health)
+let healthFilter = 'all';
 let statsCache = new Map();
 const subPlotted = {};             // subsystem id -> Set of plotted channels
 const plot = { cols: [], mode: 'time', xCol: null, yCol: null, showHidden: false, search: '' };
@@ -20,7 +22,59 @@ const $ = id => document.getElementById(id);
 
 function recompute() {
     statsCache = new Map();
-    checks = runChecks(scopeRows(scope));
+    hsCache = null;
+}
+
+// Health results for the current date range (computes the health check if it hasn't run yet)
+function scopedHealth() {
+    if (!hsCache) hsCache = healthInScope(scopeRows(scope));
+    return hsCache;
+}
+
+// Health results to mark on charts, cards and sessions: only after the user has opened Health
+function marks() {
+    return healthMarks && D.health ? scopedHealth() : null;
+}
+
+const tierBadge = t => stBadge(TIERS[t].badge, TIERS[t].label);
+const rankClass = r => r >= 3 ? 'flag' : r >= 2 ? 'warn' : '';
+const subName = id => id === 'system' ? 'System & logging' : (D.subs.find(s => s.id === id) || { name: id }).name;
+
+// Shaded bands for problems and potential issues that involve any of these channels (for figures)
+function figureMarks(cols) {
+    const m = marks();
+    if (!m) return null;
+    const set = new Set(cols);
+    const items = m.list.filter(f => TIERS[f.tier].rank >= 2 && f.cols.some(c => set.has(c)));
+    // Occurrences closer together than ~1/800 of the shown range would overlap on screen: merge them
+    const r = scopeRows(scope), tol = (r.vMax - r.vMin) / 800, bands = [];
+    items.forEach((f, k) => {
+        let cur = null;
+        f.parts.forEach(p => {
+            const v0 = D.tl.virtual[p.i0], v1 = D.tl.virtual[p.i1] + D.tl.medianDt;
+            if (!(v0 === v0) || v1 < r.vMin || v0 > r.vMax) return;
+            if (cur && v0 - cur.v1 <= tol) cur.v1 = Math.max(cur.v1, v1);
+            else bands.push(cur = { v0, v1, n: k + 1, tier: f.tier });
+        });
+    });
+    return { bands: bands.slice(0, 3000), items: items.map((f, k) => ({ n: k + 1, text: f.text, tier: f.tier })) };
+}
+
+// Zoom to a finding (or one occurrence of it) and show the channels involved
+function focusFinding(f, p) {
+    p = p || f.parts[0];
+    const tl = D.tl, sa = tl.segments[Math.max(0, tl.segOf[p.i0])], sb = tl.segments[Math.max(0, tl.segOf[p.i1])];
+    const a = tl.virtual[p.i0], b = tl.virtual[p.i1] + tl.medianDt, pad = Math.max(60000, (b - a) * 0.5);
+    scopeHistory.push(scope);
+    scope = { min: Math.max(sa.vStart, a - pad), max: Math.min(sb.vEnd, b + pad) };
+    if (!(scope.max - scope.min >= 1000)) scope = { min: sa.vStart, max: sb.vEnd };
+    recompute();
+    const cols = (f.cols || []).filter(c => infoOf(c) && infoOf(c).plottable);
+    const sub = D.subs.find(s => s.id === f.sub);
+    if (f.sub === 'gps' && D.gps) go('#/gps');
+    else if (sub && cols.length && cols.every(c => sub.cols.includes(c))) { subPlotted[sub.id] = new Set(cols); go('#/s/' + sub.id); }
+    else if (cols.length) { plot.mode = 'time'; plot.cols = cols; go('#/plot'); }
+    else go('#/overview');
 }
 
 function setScope(s, push = true) {
@@ -126,17 +180,25 @@ function loggedTime() {
 // ---------------------------------------------------------------------
 // Status chips
 // ---------------------------------------------------------------------
-const ST_LABEL = { info: ['i', 'Note'], ok: ['✓', 'OK'], warn: ['▲', 'Check'], flag: ['✕', 'Flag'], none: ['–', 'No data'] };
-const stBadge = s => `<span class="st ${s}"><i>${ST_LABEL[s][0]}</i>${ST_LABEL[s][1]}</span>`;
+const ST_LABEL = { info: ['i', 'Info'], ok: ['✓', 'OK'], warn: ['▲', 'Potential issue'], flag: ['✕', 'Problem'], none: ['–', 'No data'] };
+const stBadge = (s, label) => `<span class="st ${s}"><i>${ST_LABEL[s][0]}</i>${label || ST_LABEL[s][1]}</span>`;
 
+// Problems and potential issues involving a channel (only when health marks are shown)
 function colFindings(col) {
-    return checks && checks.byCol[col] ? checks.byCol[col].findings : [];
+    const m = marks();
+    return m ? m.list.filter(f => TIERS[f.tier].rank >= 2 && f.cols.includes(col)) : [];
+}
+
+function subFindings(sub) {
+    const m = marks();
+    return m ? m.list.filter(f => TIERS[f.tier].rank >= 2 && (f.sub === sub.id || f.cols.some(c => sub.cols.includes(c)))) : [];
 }
 
 function subStatus(sub) {
     if (!sub.cols.some(reported)) return 'none';
-    if (!checks || !checks.level) return null;
-    return worstSev(sub.cols.flatMap(c => colFindings(c).map(f => f.sev)));
+    if (!marks()) return null;
+    const fs = subFindings(sub);
+    return fs.some(f => f.tier === 'problem') ? 'flag' : fs.length ? 'warn' : 'ok';
 }
 
 // ---------------------------------------------------------------------
@@ -180,7 +242,7 @@ function renderScopeBar(el) {
     // The day the range covers exactly (to highlight its chip), if any
     const daySpan = k => { const ss = dayMap.get(k); return { min: ss[0].vStart, max: ss[ss.length - 1].vEnd }; };
     const curDay = scope ? days.find(k => { const d = daySpan(k); return Math.abs(d.min - scope.min) < 1000 && Math.abs(d.max - scope.max) < 1000; }) : null;
-    const sessStatus = checks && checks.level ? checks.sessStatus : null;
+    const hm0 = marks(), sessStatus = hm0 ? hm0.segTier : null;
     const MAX_STRIP = 400;
     // With nothing filtered and several days, no sessions are drawn: pick a day first
     const pickDay = !scope && days.length > 1;
@@ -206,7 +268,7 @@ function renderScopeBar(el) {
             const k = s.idx;
             const inS = s.vEnd >= r.vMin && s.vStart <= r.vMax;
             const sel = scope && s.vStart >= scope.min - 1 && s.vEnd <= scope.max + 1;
-            const st = sessStatus ? sessStatus[k] : '';
+            const st = sessStatus ? rankClass(sessStatus[k]) : '';
             return `<button class="sess ${st} ${inS ? '' : 'out'} ${sel ? 'sel' : ''}" style="flex-grow:${Math.max(1, (s.end - s.start) / 60000)}" data-k="${k}"
                 title="Session ${k + 1}: ${fmtDay(s.start)} ${hm(s.start)}, ${formatDuration(s.end - s.start)}${st ? ' (' + ST_LABEL[st][1] + ')' : ''}\nClick to show it; Shift+click to add it">${k + 1} · ${hm(s.start)}</button>`;
         }).join('')}</div>` : ''}
@@ -252,21 +314,17 @@ function keyCol(sub) {
 
 function renderOverview(page) {
     const segs = D.tl.segments, r = scopeRows(scope);
-    const lv = checks.level;
-    const F = checks.findings;
-    const nFlag = F.filter(f => f.sev === 'flag').length, nWarn = F.filter(f => f.sev === 'warn').length;
+    const m = marks();
     const cols = allChannels();
     const nVary = cols.filter(varying).length, nHidden = cols.filter(c => infoOf(c).hidden).length;
-    const st = !lv ? 'neutral' : nFlag ? 'flag' : nWarn ? 'warn' : 'ok';
-    const headline = !lv ? `${D.fileName}` :
-        nFlag ? `${nFlag} problem${nFlag > 1 ? 's' : ''} flagged${nWarn ? `, ${nWarn} to check` : ''}` :
-        nWarn ? `${nWarn} thing${nWarn > 1 ? 's' : ''} to check` : 'Nothing flagged';
+    const st = !m ? 'neutral' : m.counts.problem ? 'flag' : m.counts.issue ? 'warn' : 'ok';
+    const headline = D.fileName;
     const gpsFix = D.gps ? (() => { let n = 0; const v = D.gps.valid; for (let i = r.i0; i <= r.i1; i++) n += v[i]; return n; })() : 0;
     page.innerHTML = `
         <div class="print-head"><b>Health log overview</b><span>${esc(D.fileName)} · ${esc(scopeText())}</span></div>
         <div class="scope" id="scopeBar"></div>
         <div class="banner ${st}">
-            <div class="big">${lv ? ST_LABEL[st][0] : '≡'}</div>
+            <div class="big">${m ? ST_LABEL[st][0] : '≡'}</div>
             <div class="banner-main">
                 <h2>${esc(headline)}</h2>
                 <p>${(r.i1 - r.i0 + 1).toLocaleString()} samples over ${formatDuration(loggedTime())} of logging ·
@@ -275,48 +333,19 @@ function renderOverview(page) {
                 ${D.notes.map(n => `<p class="note">${esc(n)}</p>`).join('')}
             </div>
             <div class="checks noprint">
-                <div class="seg" role="group" aria-label="Automatic checks">
-                    <span class="seg-lbl">Checks</span>
-                    ${Object.keys(CHECK_LEVELS).map(k => `<button class="${checkLevel === k ? 'on' : ''}" data-level="${k}">${k === 'off' ? 'Off' : CHECK_LEVELS[k].label}</button>`).join('')}
-                </div>
-                <p>${esc(levelDescription(lv))}</p>
-                <a href="#" id="addBase">${baselineFiles.length ? `Comparing with ${baselineFiles.length} older log${baselineFiles.length > 1 ? 's' : ''} · add more…` : 'Compare with older logs…'}</a>
+                ${m ? `<p class="hcounts">${m.counts.problem ? stBadge('flag', `${m.counts.problem} problem${m.counts.problem > 1 ? 's' : ''}`) : ''}
+                    ${m.counts.issue ? stBadge('warn', `${m.counts.issue} potential issue${m.counts.issue > 1 ? 's' : ''}`) : ''}
+                    ${!m.counts.problem && !m.counts.issue ? stBadge('ok', 'Nothing found') : ''}</p>` : ''}
+                <a class="btn ${m ? 'ghost ' : ''}sm" href="#/health">${D.health ? 'Open health check' : 'Run health check'}</a>
+                <p>${m ? 'In this time range.' : 'Looks for faults, out-of-tolerance temperatures, missing data, GPS and logging problems. Nothing is checked until you run it.'}</p>
             </div>
         </div>
-        <div id="findingsBox"></div>
         <h3 class="sec">Subsystems <span class="aside">click a card for its charts</span></h3>
         <div class="cards" id="cards"></div>
         <h3 class="sec">Power-on sessions <span class="aside">click one to show only that session</span></h3>
         <p class="muted small" id="sessNote"></p>
         <div id="sessions"></div>`;
     renderScopeBar($('scopeBar'));
-    page.querySelectorAll('[data-level]').forEach(b => b.onclick = () => {
-        checkLevel = b.dataset.level;
-        recompute();
-        route();
-    });
-    $('addBase').onclick = e => { e.preventDefault(); $('baselineInput').click(); };
-
-    // Findings (only when checks are on)
-    const box = $('findingsBox');
-    if (lv) {
-        const LIMIT = 6;
-        const subOf = col => D.subs.find(s => s.cols.includes(col)) || { id: 'other', name: 'Other' };
-        const row = f => {
-            const t = f.rows.length ? D.times[f.rows[0]] : NaN, sub = subOf(f.col);
-            return `<button class="finding" data-sub="${sub.id}" data-row="${f.rows.length ? f.rows[0] : ''}">${stBadge(f.sev)}<span class="sub">${esc(sub.name)}</span>
-                <span>${esc(f.msg)}</span><span class="when">${isFinite(t) ? `first ${fmtDayShort(t)} ${hms(t)}` : ''}<span class="go"> · view →</span></span></button>`;
-        };
-        box.innerHTML = `<h3 class="sec">Things to look at <span class="aside">${F.length ? `${F.length} finding${F.length > 1 ? 's' : ''}` : ''}</span></h3>
-            <div class="findings">${F.length ? F.slice(0, LIMIT).map(row).join('') + (F.length > LIMIT ? `<button class="more-link" id="moreF">Show all ${F.length}</button>` : '')
-                : '<div class="finding none">Nothing flagged in this time range at this check level.</div>'}</div>`;
-        const wire = () => box.querySelectorAll('.finding[data-sub]').forEach(b => b.onclick = () => {
-            if (b.dataset.row !== '') focusAroundRow(+b.dataset.row, b.dataset.sub);
-            else go('#/s/' + b.dataset.sub);
-        });
-        wire();
-        if ($('moreF')) $('moreF').onclick = () => { box.querySelector('.findings').innerHTML = F.map(row).join(''); wire(); };
-    }
 
     // Subsystem cards; the GPS card shows a live map
     const cards = $('cards');
@@ -328,9 +357,9 @@ function renderOverview(page) {
         if (status === 'none') summary = 'Not reported in this log (all zero or blank).';
         else if (s.id === 'gps' && D.gps) summary = `${gpsFix.toLocaleString()} fixes in this range (${Math.round(100 * gpsFix / Math.max(1, r.i1 - r.i0 + 1))}% of samples)`;
         else {
-            const kf = s.cols.flatMap(colFindings);
+            const kf = subFindings(s);
             const kc = keyCol(s), st2 = kc && statsOf(kc);
-            summary = kf.length ? esc(kf[0].msg) + (kf.length > 1 ? ` (+${kf.length - 1} more)` : '')
+            summary = kf.length ? esc(kf[0].text) + (kf.length > 1 ? ` (+${kf.length - 1} more)` : '')
                 : `${nRep} channel${nRep === 1 ? '' : 's'}, ${nVar} changing.` + (st2 ? ` ${esc(kc)}: ${fmt(st2.min)} – ${fmt(st2.max)}${esc(sym(kc))}` : '');
         }
         const isGps = s.id === 'gps' && D.gps;
@@ -355,15 +384,16 @@ function renderOverview(page) {
     });
 
     // Sessions (first 10; the rest behind a link)
-    const hasChecks = !!lv;
+    const hasChecks = !!m;
     const sRow = s => {
         const k = s.idx, n = s.rows;
         let fix = '';
         if (D.gps) { let c = 0; for (let i = s.i0; i <= s.i1; i++) c += D.gps.valid[i]; fix = `${Math.round(100 * c / Math.max(1, n))}%`; }
-        const notes = hasChecks ? [...new Set(F.filter(f => f.rows.some(i => D.tl.segOf[i] === k)).map(f => f.col))].slice(0, 3).join(', ') : '';
+        const fs = hasChecks ? m.list.filter(f => TIERS[f.tier].rank >= 2 && f.parts.some(p => D.tl.segOf[p.i0] <= k && D.tl.segOf[p.i1] >= k)) : [];
+        const notes = fs.slice(0, 2).map(f => f.text.split(/[:(]/)[0].trim()).join('; ') + (fs.length > 2 ? ` (+${fs.length - 2})` : '');
         return `<tr class="click" data-k="${k}"><td class="num">${k + 1}</td><td>${fmtDay(s.start)}</td><td class="num">${hms(s.start)} – ${hms(s.end)}</td>
             <td class="num">${formatDuration(s.end - s.start)}</td><td class="num">${n.toLocaleString()}</td>${D.gps ? `<td class="num">${fix}</td>` : ''}
-            ${hasChecks ? `<td>${stBadge(checks.sessStatus[k])}</td><td class="muted">${esc(notes)}</td>` : ''}</tr>`;
+            ${hasChecks ? `<td>${stBadge(rankClass(m.segTier[k]) || 'ok')}</td><td class="muted">${esc(notes)}</td>` : ''}</tr>`;
     };
     // Only the sessions on the selected days; the ones outside the range itself are dimmed
     const SL = 10;
@@ -372,7 +402,7 @@ function renderOverview(page) {
     else $('sessNote').remove();
     const sRowIn = s => sRow(s).replace('<tr class="click"', `<tr class="click${s.vEnd >= r.vMin && s.vStart <= r.vMax ? '' : ' out'}"`);
     $('sessions').innerHTML = `<table class="tbl sessions"><thead><tr><th>#</th><th>Date</th><th>Time</th><th>Length</th><th>Samples</th>${D.gps ? '<th>GPS fix</th>' : ''}
-        ${hasChecks ? '<th>Status</th><th>Channels with findings</th>' : ''}</tr></thead><tbody>${onDays.slice(0, SL).map(sRowIn).join('')}</tbody></table>
+        ${hasChecks ? '<th>Health</th><th>Findings</th>' : ''}</tr></thead><tbody>${onDays.slice(0, SL).map(sRowIn).join('')}</tbody></table>
         ${onDays.length > SL ? `<button class="more-link" id="moreS">Show all ${onDays.length.toLocaleString()} sessions</button>` : ''}`;
     const wireS = () => $('sessions').querySelectorAll('tr.click').forEach(tr => tr.onclick = () => {
         const s = segs[+tr.dataset.k];
@@ -380,16 +410,6 @@ function renderOverview(page) {
     });
     wireS();
     if ($('moreS')) $('moreS').onclick = () => { $('sessions').querySelector('tbody').innerHTML = onDays.map(sRowIn).join(''); $('moreS').remove(); wireS(); };
-}
-
-function focusAroundRow(i, subId) {
-    const x = D.tl.virtual[i], seg = D.tl.segments[D.tl.segOf[i]];
-    const half = Math.max(5 * 60000, (seg.vEnd - seg.vStart) * 0.15);
-    scopeHistory.push(scope);
-    scope = { min: Math.max(seg.vStart, x - half), max: Math.min(seg.vEnd, x + half) };
-    if (scope.max - scope.min < 1000) scope = { min: seg.vStart, max: seg.vEnd };
-    recompute();
-    go('#/s/' + subId);
 }
 
 function drawSpark(cv, sub, r) {
@@ -425,11 +445,6 @@ function drawSpark(cv, sub, r) {
         pen = true;
     }
     g.stroke();
-    const fs = colFindings(col);
-    if (fs.length) {
-        g.fillStyle = RED;
-        fs.forEach(f => f.rows.forEach(i => { const x = xv[i]; if (x === x) g.fillRect(X(x) - 1, H - 3, 2, 3); }));
-    }
 }
 
 // ---------------------------------------------------------------------
@@ -452,12 +467,12 @@ function renderDetail(page, id) {
     // Until the user ticks or unticks a channel, the defaults follow the date range
     const set = subPlotted[id] || defaultPlot(sub);
     const status = subStatus(sub);
-    const fs = sub.cols.flatMap(colFindings).sort((a, b) => SEV_RANK[b.sev] - SEV_RANK[a.sev]);
+    const fs = subFindings(sub);
     page.innerHTML = `
         <div class="print-head"><b>${esc(sub.name)}</b><span>${esc(D.fileName)} · ${esc(scopeText())}</span></div>
         <div class="scope" id="scopeBar"></div>
         <div class="crumbs"><button class="back noprint" id="backBtn">← Overview</button><h2>${esc(sub.name)}</h2>${status ? stBadge(status) : ''}</div>
-        ${fs.length ? `<div class="pills">${fs.map((f, k) => `<button class="pill" data-k="${k}">${stBadge(f.sev)}<span>${esc(f.msg)}</span></button>`).join('')}</div>` : ''}
+        ${fs.length ? `<div class="pills">${fs.map((f, k) => `<button class="pill" data-k="${k}">${tierBadge(f.tier)}<span>${esc(f.text)}</span></button>`).join('')}</div>` : ''}
         <div id="figBox"></div>
         <p class="hint noprint">Drag across a chart to zoom in to that time; double-click to go back.</p>
         <h3 class="sec">Channels <span class="aside" id="chAside"></span></h3>
@@ -466,7 +481,7 @@ function renderDetail(page, id) {
         <details class="consts" id="consts"></details>`;
     renderScopeBar($('scopeBar'));
     $('backBtn').onclick = () => go('#/overview');
-    page.querySelectorAll('.pill').forEach(p => p.onclick = () => { const f = fs[+p.dataset.k]; if (f.rows.length) focusAroundRow(f.rows[0], id); });
+    page.querySelectorAll('.pill').forEach(p => p.onclick = () => focusFinding(fs[+p.dataset.k]));
     const drawFig = () => {
         destroyFigures();
         const cols = [...set].filter(c => infoOf(c) && !infoOf(c).laneable && infoOf(c).numeric);
@@ -475,7 +490,7 @@ function renderDetail(page, id) {
             $('figBox').innerHTML = `<div class="empty-plot"><b>Nothing in ${esc(sub.name)} changes in this time range.</b><br>Tick a channel below to plot it anyway.</div>`;
             return;
         }
-        new Figure($('figBox'), { title: sub.name, cols, lanes, checks });
+        new Figure($('figBox'), { title: sub.name, cols, lanes });
     };
     drawFig();
     const renderTable = () => {
@@ -487,7 +502,7 @@ function renderDetail(page, id) {
         const flatN = chans.filter(c => !changesInScope(c)).length;
         $('chAside').textContent = `${chans.length} changing${flatN ? ` (${flatN} flat in this range)` : ''} · ${consts.length} constant · ${none.length} not reported` + (dups.length ? ` · ${dups.length} duplicate` : '');
         $('chTable').innerHTML = `<thead><tr><th class="noprint"></th><th>Channel</th><th>Type</th><th class="n">Min</th><th class="n">Median</th><th class="n">Max</th>
-            <th class="n">Whole log (5–95%)</th>${checks.level ? '<th>Checks</th>' : ''}</tr></thead><tbody>` +
+            <th class="n">Whole log (5–95%)</th>${marks() ? '<th>Health</th>' : ''}</tr></thead><tbody>` +
             chans.map(c => {
                 const info = infoOf(c), st = statsOf(c), all = wholeLogStats(c);
                 const type = info.discrete ? (info.kind === 'boolean' ? 'on / off' : 'state') : info.unit ? unitLabel(info.unit) : 'number';
@@ -495,8 +510,9 @@ function renderDetail(page, id) {
                     ? `<td colspan="4" class="muted">${esc(info.states.join(' / ').slice(0, 80))}</td>`
                     : `<td class="n">${fmt(st && st.min)}</td><td class="n">${fmt(st && st.med)}</td><td class="n">${fmt(st && st.max)}</td><td class="n">${all ? `${fmt(all.p05)} – ${fmt(all.p95)}` : ''}</td>`;
                 const cf = colFindings(c);
-                return `<tr><td class="noprint"><input type="checkbox" data-col="${esc(c)}" ${set.has(c) ? 'checked' : ''}></td><td>${esc(c)}</td><td class="muted">${esc(type)}${info.zeroIsMissing ? ' · 0 = no reading' : ''}${changesInScope(c) ? '' : ' · no change in this range'}</td>${nums}
-                    ${checks.level ? `<td>${cf.length ? stBadge(worstSev(cf.map(f => f.sev))) : stBadge('ok')}</td>` : ''}</tr>`;
+                const notes = [info.counter ? 'counter, brief glitches not drawn' : '', info.maskWhy && info.maskWhy.length ? 'no data while ' + info.maskWhy.join('; ') : '', changesInScope(c) ? '' : 'no change in this range'].filter(Boolean);
+                return `<tr><td class="noprint"><input type="checkbox" data-col="${esc(c)}" ${set.has(c) ? 'checked' : ''}></td><td>${esc(c)}</td><td class="muted">${esc([type, ...notes].join(' · '))}</td>${nums}
+                    ${marks() ? `<td>${cf.some(f => f.tier === 'problem') ? stBadge('flag') : cf.length ? stBadge('warn') : stBadge('ok')}</td>` : ''}</tr>`;
             }).join('') + '</tbody>';
         $('chTable').querySelectorAll('input[type=checkbox]').forEach(cb => cb.onchange = () => {
             subPlotted[id] = set;
@@ -552,7 +568,7 @@ function renderPlot(page) {
         }
         const cols = plot.cols.filter(c => !infoOf(c).laneable);
         const lanes = plot.cols.filter(c => infoOf(c).laneable);
-        new Figure(box, { title: plot.cols.length <= 3 ? plot.cols.join(', ') : `${plot.cols.length} channels`, cols, lanes, checks });
+        new Figure(box, { title: plot.cols.length <= 3 ? plot.cols.join(', ') : `${plot.cols.length} channels`, cols, lanes });
     };
     const renderPicker = () => {
         const el = $('picker');
@@ -614,6 +630,62 @@ function renderGps(page) {
 }
 
 // ---------------------------------------------------------------------
+// Health check (runs the first time this page is opened)
+// ---------------------------------------------------------------------
+function renderHealth(page) {
+    if (!D.health) {
+        page.innerHTML = '<p class="muted">Checking the log…</p>';
+        setTimeout(() => { getHealth(); healthMarks = true; hsCache = null; if (location.hash === '#/health') route(); }, 30);
+        return;
+    }
+    const h = scopedHealth(), H = getHealth();
+    const shown = healthFilter === 'all' ? h.list : h.list.filter(f => f.tier === healthFilter);
+    const groups = ['problem', 'issue', 'info'].map(t => ({ t, items: shown.filter(f => f.tier === t) })).filter(g => g.items.length);
+    const flat = [];
+    const item = f => {
+        const k = flat.push(f) - 1;
+        return `<div class="hitem ${TIERS[f.tier].badge}">
+            <button class="hhead" data-f="${k}">${tierBadge(f.tier)}<span class="hsub">${esc(subName(f.sub))}</span><span class="htext">${esc(f.text)}</span><span class="go">view →</span></button>
+            <details><summary>${f.parts.length.toLocaleString()} occurrence${f.parts.length > 1 ? 's' : ''}</summary><ul class="hparts">${f.parts.slice(0, 200).map((p, j) =>
+                `<li><button data-f="${k}" data-p="${j}">${esc(p.text)}</button></li>`).join('')}${f.parts.length > 200 ? `<li class="muted">…and ${f.parts.length - 200} more (narrow the date range to see them)</li>` : ''}</ul></details>
+        </div>`;
+    };
+    const filters = [['all', `All (${h.list.length})`], ['problem', `Problems (${h.counts.problem})`], ['issue', `Potential issues (${h.counts.issue})`], ['info', `Info (${h.counts.info})`]];
+    page.innerHTML = `
+        <div class="print-head"><b>Health check</b><span>${esc(D.fileName)} · ${esc(scopeText())}</span></div>
+        <div class="scope" id="scopeBar"></div>
+        <div class="crumbs"><h2>Health check</h2>
+            <label class="inline small noprint"><input type="checkbox" id="hMarks" ${healthMarks ? 'checked' : ''}> Mark findings on charts, cards and sessions</label></div>
+        <p class="hint">Looks for faults the unit reported, the laser diode and BBO leaving 40 ± 2 °C, channels that stop reporting or freeze,
+            GPS outages, restarts and logging problems. <b>Problems</b> break a known tolerance or show a fault or a broken log;
+            <b>potential issues</b> are irregularities worth a look. Click one to zoom to it with the channels involved.</p>
+        <div class="hsum noprint">${filters.map(([k, l]) => `<button class="chip ${healthFilter === k ? 'on' : ''}" data-hf="${k}">${l}</button>`).join('')}</div>
+        <div id="hList">${groups.length ? groups.map(g => `<h3 class="sec">${TIERS[g.t].label}${g.t === 'info' ? '' : 's'}</h3>` + g.items.map(item).join('')).join('')
+            : '<div class="finding none">Nothing found in this time range.</div>'}</div>
+        <details class="hsec"><summary>Routine events (${h.events.length})</summary>
+            <p class="hint">What the unit did in this time range, grouped by channel. Click an occurrence to zoom to it.</p>
+            ${h.events.map((e, k) => `<details class="hev"><summary>${esc(e.text)}</summary><ul class="hparts">${e.occ.slice(0, 100).map((o, j) =>
+                `<li><button data-e="${k}" data-o="${j}">${esc(fmtDateTime(D.times[o.i0]))} · session ${o.seg + 1}${o.to !== undefined ? ` · ${esc(o.from)} → ${esc(o.to)}` : ` · ${formatDuration(o.d)}`}</button></li>`).join('')}
+                ${e.occ.length > 100 ? `<li class="muted">…and ${e.occ.length - 100} more</li>` : ''}</ul></details>`).join('')}
+        </details>
+        <details class="hsec" ${h.notes.length ? 'open' : ''}><summary>About this log (${h.notes.length})</summary><ul class="hnotes">${h.notes.map(t => `<li>${esc(t)}</li>`).join('')}</ul></details>
+        <details class="hsec"><summary>Not checked (${h.skipped.length})</summary><ul class="hnotes">${h.skipped.map(x => `<li>${esc(x.title)}: ${x.error ? 'failed (' + esc(x.error) + ')' : 'needs ' + esc(x.needs.join(', '))}</li>`).join('') || '<li>Every check ran.</li>'}</ul>
+            <p class="muted small">Checked in ${Math.round(H.ms)} ms. Nothing leaves your browser.</p></details>`;
+    renderScopeBar($('scopeBar'));
+    $('hMarks').onchange = () => { healthMarks = $('hMarks').checked; };
+    page.querySelectorAll('[data-hf]').forEach(b => b.onclick = () => { healthFilter = b.dataset.hf; route(); });
+    page.querySelectorAll('[data-f]').forEach(b => b.onclick = e => {
+        e.preventDefault();
+        const f = flat[+b.dataset.f];
+        focusFinding(f, b.dataset.p !== undefined ? f.parts[+b.dataset.p] : null);
+    });
+    page.querySelectorAll('[data-e]').forEach(b => b.onclick = () => {
+        const e = h.events[+b.dataset.e], o = e.occ[+b.dataset.o];
+        focusFinding({ cols: [e.col], sub: e.sub, parts: [o] });
+    });
+}
+
+// ---------------------------------------------------------------------
 // Report
 // ---------------------------------------------------------------------
 function reportFacts() {
@@ -653,10 +725,11 @@ function reportFacts() {
     const consts = D.headers.filter(h => infoOf(h).hidden === 'constant');
     const zeros = consts.filter(h => !reported(h));
     facts.push({ text: `${consts.length} of ${D.headers.length} columns never change (listed at the end)${zeros.length ? `; ${zeros.length} are always 0, probably not reported by this unit` : ''}.` });
-    if (checks.level) {
-        const F = checks.findings;
-        facts.push({ text: `${checks.level.label} checks: ${F.length ? `${F.length} finding${F.length > 1 ? 's' : ''}` : 'nothing flagged'}.`, flag: F.length > 0 });
-        F.slice(0, 6).forEach(f => facts.push({ text: f.msg, flag: f.sev === 'flag', sub: true }));
+    if (D.health) {
+        const h = scopedHealth(), F = h.list.filter(f => TIERS[f.tier].rank >= 2);
+        facts.push({ text: `Health check: ${h.counts.problem} problem${h.counts.problem === 1 ? '' : 's'}, ${h.counts.issue} potential issue${h.counts.issue === 1 ? '' : 's'} in this time range.`, flag: F.length > 0 });
+        F.slice(0, 10).forEach(f => facts.push({ text: `${TIERS[f.tier].label}: ${f.text}`, flag: f.tier === 'problem', sub: true }));
+        if (F.length > 10) facts.push({ text: `…and ${F.length - 10} more on the Health tab.`, sub: true });
     }
     return facts;
 }
@@ -679,7 +752,7 @@ function renderReport(page) {
                 <div><span>Date range</span><b>${esc(scopeText().replace(/^All data · /, ''))}</b></div>
                 <div><span>Logging time</span><b>${formatDuration(loggedTime())} in ${segs.length} session${segs.length === 1 ? '' : 's'}</b></div>
                 <div><span>Samples</span><b>${n.toLocaleString()} rows · every ${formatDuration(D.tl.medianDt)} · ${D.headers.length} columns</b></div>
-                <div><span>Checks</span><b>${checks.level ? checks.level.label : 'Off'}${baselineFiles.length ? ` · vs ${baselineFiles.length} older log${baselineFiles.length > 1 ? 's' : ''}` : ''}</b></div>
+                <div><span>Health check</span><b>${D.health ? (() => { const c = scopedHealth().counts; return `${c.problem} problem${c.problem === 1 ? '' : 's'} · ${c.issue} potential issue${c.issue === 1 ? '' : 's'}`; })() : 'Not run (Health tab)'}</b></div>
             </div>
             <h2>Key facts</h2>
             <ul class="facts">${facts.map(f => `<li class="${f.flag ? 'flag' : ''} ${f.sub ? 'sub' : ''}">${esc(f.text)}</li>`).join('')}</ul>
@@ -710,11 +783,11 @@ function renderReport(page) {
     const figChans = chans.filter(changesInScope);
     const byUnit = keys => figChans.filter(c => !infoOf(c).laneable && infoOf(c).numeric && infoOf(c).unit && keys.includes(infoOf(c).unit.key));
     const temps = byUnit(['temp_c', 'temp_f', 'temp']).slice(0, 6);
-    if (temps.length) new Figure(box, { title: `Figure ${++num}. Temperatures`, cols: temps, checks });
+    if (temps.length) new Figure(box, { title: `Figure ${++num}. Temperatures`, cols: temps });
     const elec = [...byUnit(['v', 'mv']).slice(0, 3), ...byUnit(['a', 'ma']).slice(0, 3), ...byUnit(['w', 'mw']).slice(0, 2)];
-    if (elec.length) new Figure(box, { title: `Figure ${++num}. Power and electrical`, cols: elec, checks });
+    if (elec.length) new Figure(box, { title: `Figure ${++num}. Power and electrical`, cols: elec });
     const lanes = figChans.filter(c => infoOf(c).laneable).slice(0, 10);
-    if (lanes.length) new Figure(box, { title: `Figure ${++num}. States`, cols: [], lanes, checks });
+    if (lanes.length) new Figure(box, { title: `Figure ${++num}. States`, cols: [], lanes });
     if (D.gps && D.gps.count) {
         const fig = document.createElement('figure');
         fig.className = 'fig';
@@ -727,14 +800,12 @@ function renderReport(page) {
     }
 
     // Channel summary: every channel that changes
-    const lv = checks.level;
     const rows = chans.filter(c => infoOf(c).numeric);
-    $('repChannels').innerHTML = `<thead><tr><th>Channel</th><th>Unit</th><th class="n">Min</th><th class="n">Mean</th><th class="n">Max</th><th class="n">Whole log (5–95%)</th>${lv ? '<th class="n">Flags</th>' : ''}</tr></thead><tbody>` +
+    $('repChannels').innerHTML = `<thead><tr><th>Channel</th><th>Unit</th><th class="n">Min</th><th class="n">Mean</th><th class="n">Max</th><th class="n">Whole log (5–95%)</th></tr></thead><tbody>` +
         rows.map(c => {
-            const st = statsOf(c), all = wholeLogStats(c), u = infoOf(c).unit, cf = colFindings(c);
-            const nFlag = cf.reduce((a, f) => a + f.count, 0);
+            const st = statsOf(c), all = wholeLogStats(c), u = infoOf(c).unit;
             return `<tr><td>${esc(c)}</td><td>${esc(u && u.symbol ? u.symbol : '')}</td><td class="n">${fmt(st && st.min)}</td><td class="n">${fmt(st && st.mean)}</td><td class="n">${fmt(st && st.max)}</td>
-                <td class="n">${all ? `${fmt(all.p05)} – ${fmt(all.p95)}` : ''}</td>${lv ? `<td class="n ${nFlag ? 'flagtxt' : ''}">${nFlag ? '▲ ' + nFlag.toLocaleString() : '–'}</td>` : ''}</tr>`;
+                <td class="n">${all ? `${fmt(all.p05)} – ${fmt(all.p95)}` : ''}</td></tr>`;
         }).join('') + '</tbody>';
     const consts = D.headers.filter(h => infoOf(h).hidden === 'constant' && reported(h));
     const zeros = D.headers.filter(h => infoOf(h).hidden === 'constant' && !reported(h));
@@ -784,7 +855,8 @@ function route() {
     else if (h === '#/plot') view = 'plot';
     else if (h === '#/gps' && D.gps) view = 'gps';
     else if (h === '#/report') view = 'report';
-    const tab = { overview: 'overview', detail: 'overview', plot: 'plot', gps: 'gps', report: 'report' }[view];
+    else if (h === '#/health') view = 'health';
+    const tab = { overview: 'overview', detail: 'overview', plot: 'plot', gps: 'gps', report: 'report', health: 'health' }[view];
     const t = document.querySelector(`.tabs a[data-tab="${tab}"]`);
     if (t) t.classList.add('on');
     page.className = 'wrap view-' + view;
@@ -792,5 +864,6 @@ function route() {
     else if (view === 'detail') renderDetail(page, decodeURIComponent(h.slice(4)));
     else if (view === 'plot') renderPlot(page);
     else if (view === 'gps') renderGps(page);
+    else if (view === 'health') renderHealth(page);
     else renderReport(page);
 }

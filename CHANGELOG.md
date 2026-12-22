@@ -9,6 +9,28 @@ change using [semantic versioning](https://semver.org/) and add an entry here:
 
 Each release is tagged in git as `vX.Y.Z`.
 
+## v3.0.0 (2026-12-22)
+The outlier checks are replaced by a health check. Breaking: the Off / Low / Moderate / Extreme
+control, outlier rings and *Compare with older logs* are gone.
+- **Health tab**, run only when the user opens it. Results are *Problems* (faults the unit reported;
+  laser diode or BBO outside 40 ± 2 °C after settling, or never reaching it; a logging gap while the
+  unit kept running), *potential issues* and *info*, each in plain words with the session and time, and
+  each zooms to that moment with the channels involved. Potential issues include GPS outages, slow or
+  lost fixes and position jumps; a subsystem not reporting for whole sessions (and whether that
+  follows quick restarts); channels that freeze together; a group of channels reading 0 together
+  (board not reporting); implausible temperatures; fan off above the fan-on temperature; quick
+  restart clusters; logging stalls; clock steps back; counter resets and under-counting. Also: routine
+  events grouped by channel, notes about the log, and rules that couldn't run for missing columns.
+- Once opened, findings can be shaded (numbered) on charts and marked on subsystem cards, the session
+  strip and the session table; the report lists them.
+- Known tolerances (laser diode, BBO 40 ± 2 °C) are drawn as red dashed lines on charts.
+- Data: zeros are no longer dropped by value (0 °C can be real). Readings are left out only from
+  context: a group of channels reading 0 together (board not reporting), a channel that is 0 whenever
+  its switch is off, or a temperature at 0 for a whole session (or before its first reading).
+- A backward clock step of a few seconds no longer splits a session.
+- Counters (e.g. LaserLifetime_s) are drawn without one-sample glitches.
+- Faster: changing the date filter no longer re-runs checks; day labels are cached.
+
 ## v2.2.0 (2026-12-22)
 Plots leave out channels that don't change in the selected time range.
 - Subsystem pages tick only channels that change in the range (e.g. a FanState that never switches
